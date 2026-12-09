@@ -58,6 +58,7 @@ int main(void) {
                             3840,2160,(__bridge CFDictionaryRef)extensions,&desc);
         check(!status && desc,"CoreMedia description creation (no VT decoder invoked)");
         NSString *diagnosis=DVDescribeFormat(desc);
+        puts(diagnosis.UTF8String);
         check([diagnosis containsString:@"codec='dvh1'"] && [diagnosis containsString:@"atoms=[dvcC, hvcC]"]
               && [diagnosis containsString:[canonical base64EncodedStringWithOptions:0]]
               && [diagnosis containsString:[dvcC base64EncodedStringWithOptions:0]],"actual lossless CM diagnostics");
