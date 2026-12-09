@@ -31,9 +31,17 @@ final class GuangyaModelsTests: XCTestCase {
     }
     func testRejectsFractionalServerPageRatherThanTruncatingIt() {
         XCTAssertThrowsError(try DrivePage.parse(Data(#"{"data":{"page":1.5,"list":[]}}"#.utf8),page:1,pageSize:100))
+        for raw in ["nan","inf","1e100"] {
+            let data=Data("{\"data\":{\"page\":\"\(raw)\",\"list\":[]}}".utf8)
+            XCTAssertThrowsError(try DrivePage.parse(data,page:1,pageSize:100))
+        }
     }
     func testPaginationUsesServerPageSizeWhenItCapsTheRequest() throws {
         let page=try DrivePage.parse(Data(#"{"data":{"page":1,"pageSize":2,"total":5,"list":[{"fileId":"3","fileName":"c","resType":1},{"fileId":"4","fileName":"d","resType":1}]}}"#.utf8),page:1,pageSize:100)
         XCTAssertTrue(page.hasMore,"服务端限制每页条数时，最后一页仍应可达")
+    }
+    func testNullTotalKeepsTheDocumentedListLengthFallback() throws {
+        let data=Data(#"{"data":{"page":0,"pageSize":2,"total":null,"list":[{"fileId":"1","fileName":"a","resType":1}]}}"#.utf8)
+        XCTAssertFalse(try DrivePage.parse(data,page:0,pageSize:100).hasMore)
     }
 }

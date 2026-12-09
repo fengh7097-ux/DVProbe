@@ -68,7 +68,7 @@ public struct DrivePage: Sendable {
         }
         let more: Bool
         if let flag = payload["hasMore"] as? Bool { more = flag }
-        else if let raw=payload["total"] {
+        else if let raw=payload["total"], !(raw is NSNull) {
             guard let total=numberValue(raw),total.isFinite,total>=0 else { throw ProbeError.invalid("目录总数无效") }
             more = Double(page)*Double(actualPageSize)+Double(rows.count) < total
         } else { more = rows.count == actualPageSize }
