@@ -40,6 +40,8 @@ Apple 对 -1005 的说明：[QA1941](https://developer.apple.com/library/archive
 
 [48204367278](https://github.com/fengh7097-ux/DVProbe/actions/runs/48204367278) 已观察到 15 项测试、0 失败。独立审查提出假设5/6后，先在 [48204661333](https://github.com/fengh7097-ux/DVProbe/actions/runs/48204661333) 新增两个测试取得真实 RED（17项、2处断言失败），再修正：正常 HTTP 回执后恢复基础 interval；slow_down 仍累加基础 interval；MainActor 在产生 scenePhase 事件时同步编号，Core 拒绝过时事件，UI 收尾也校验同一编号。未修改底层网络协议或播放代码。
 
+最终协议测试的 macOS 运行器排队超过 7 分钟。依据 [GitHub 官方 Ubuntu 24.04 镜像软件清单](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md) 的预装 Swift，将纯 Foundation 协议测试改到 Ubuntu；只对 Linux 条件导入 FoundationNetworking。iOS 编译、Keychain 实测和模拟器检查仍在 macOS，未用 Linux 冒充苹果平台验证。取消已被替代的排队任务，不无改动重试。
+
 ## 待收尾
 
 - 原始失败输出、通过输出及构建链接。
