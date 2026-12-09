@@ -5,8 +5,16 @@ import CoreImage.CIFilterBuiltins
 import AVFoundation
 import DVProbeCore
 
-@main struct DVProbeApp:App {
-    var body:some Scene { WindowGroup { BrowserView() } }
+@main @MainActor struct DVProbeApp:App {
+    init() { _ = PhoneLog.run }
+    var body:some Scene {
+        WindowGroup {
+            BrowserView()
+#if targetEnvironment(simulator)
+                .task { await PhoneLogSimulatorChecks.runIfRequested() }
+#endif
+        }
+    }
 }
 
 @MainActor final class BrowserModel:ObservableObject {
@@ -96,9 +104,17 @@ import DVProbeCore
         if file.isDirectory { folders.append(Folder(id:file.id,name:file.name));await load(reset:true);return }
         let ext=(file.name as NSString).pathExtension.lowercased()
         guard ["mkv","mp4","mov","m4v"].contains(ext) else { status="本轮请选择 MKV、MP4、MOV 或 M4V 中的 HEVC 视频";return }
+        let sample=PhoneLog.run.startSample(named:file.name)
+        PhoneLog.run.recordEvent("获取原文件播放地址",for:sample)
         busy=true;defer{busy=false};status="获取原文件播放地址…"
-        do { playback=PlaybackItem(name:file.name,ticket:try await client.download(fileID:file.id));status="已取得原文件地址" }
-        catch { status=error.localizedDescription }
+        do {
+            let ticket=try await client.download(fileID:file.id)
+            playback=PlaybackItem(name:file.name,ticket:ticket,logSample:sample)
+            status="已取得原文件地址"
+        } catch {
+            PhoneLog.run.recordEvent(PhoneLog.addressFailure(error),for:sample,finished:true)
+            status=error.localizedDescription
+        }
     }
     func up() async { guard !busy,folders.count>1 else{return};folders.removeLast();await load(reset:true) }
     func load(reset:Bool) async {
@@ -117,10 +133,12 @@ struct PlaybackItem:Identifiable {
     let id=UUID()
     let name:String
     let ticket:DownloadTicket
+    let logSample:RunLog.Sample
 }
 struct BrowserView:View {
     @StateObject private var model=BrowserModel()
     @Environment(\.scenePhase) private var scenePhase
+    @State private var logVisible=false
     var body:some View {
         NavigationStack {
             List {
@@ -145,12 +163,14 @@ struct BrowserView:View {
                     }
                 }
             }.navigationTitle("DVProbe")
+                .toolbar {ToolbarItem(placement:.topBarTrailing){Button("日志"){logVisible=true}}}
         }
         .task {await model.restore()}
         .onChange(of:scenePhase,initial:true) {_,phase in model.sceneChanged(active:phase == .active)}
         .sheet(isPresented:$model.loginVisible,onDismiss:{model.cancelLogin()}) {
             LoginView(model:model)
         }
+        .sheet(isPresented:$logVisible) { PhoneLogView(run:PhoneLog.run) }
         .fullScreenCover(item:$model.playback) {item in PlaybackView(item:item)}
     }
 }
@@ -196,6 +216,7 @@ final class VideoSurface:UIView {
 }
 struct NativeVideo:UIViewRepresentable {
     let ticket:DownloadTicket
+    let logSample:RunLog.Sample
     let metadataEnabled:Bool
     let probeGeneration:Int
     let resumeGeneration:Int
@@ -212,7 +233,8 @@ struct NativeVideo:UIViewRepresentable {
     func makeCoordinator()->Coordinator {Coordinator()}
     func makeUIView(context:Context)->VideoSurface {
         let view=VideoSurface();view.backgroundColor = .black
-        let player=DVNativePlayer(layer:view.layer as! AVSampleBufferDisplayLayer,diagnostics:onDiagnostics)
+        let player=DVNativePlayer(layer:view.layer as! AVSampleBufferDisplayLayer,diagnostics:onDiagnostics,
+                                  history:PhoneLog.observer(for:logSample,in:PhoneLog.run))
         context.coordinator.player=player;context.coordinator.metadataEnabled=metadataEnabled
         player.setMetadataPropagation(enabled:metadataEnabled)
         player.play(url:ticket.url,headers:ticket.headers);return view
@@ -245,6 +267,7 @@ struct PlaybackView:View {
     @State private var metadataEnabled=true
     @State private var probeGeneration=0
     @State private var resumeGeneration=0
+    @State private var logVisible=false
     @State private var rpuGeneration=0
     @State private var rpuAction:DVWrongRPUAction = .markDark
     private func requestRPU(_ action:DVWrongRPUAction) {
@@ -256,8 +279,10 @@ struct PlaybackView:View {
             HStack {
                 Button("停止并返回"){dismiss()}
                 Text(item.name).lineLimit(1).font(.footnote)
+                Spacer(minLength:8)
+                Button("日志"){logVisible=true}
             }.padding(.horizontal)
-            NativeVideo(ticket:item.ticket,metadataEnabled:metadataEnabled,probeGeneration:probeGeneration,
+            NativeVideo(ticket:item.ticket,logSample:item.logSample,metadataEnabled:metadataEnabled,probeGeneration:probeGeneration,
                         resumeGeneration:resumeGeneration,rpuGeneration:rpuGeneration,rpuAction:rpuAction,
                         onDiagnostics:{diagnostics=$0})
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -278,5 +303,6 @@ struct PlaybackView:View {
                 .frame(maxHeight:250)
         }.onAppear {UIApplication.shared.isIdleTimerDisabled=true}
          .onDisappear {UIApplication.shared.isIdleTimerDisabled=false}
+         .sheet(isPresented:$logVisible) { PhoneLogView(run:PhoneLog.run) }
     }
 }

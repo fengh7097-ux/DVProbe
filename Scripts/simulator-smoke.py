@@ -18,7 +18,9 @@ report=container/'Documents/dvprobe-runtime-check.json'
 report.unlink(missing_ok=True)
 probe_report=container/'Documents/dvprobe-probe-check.json'
 probe_report.unlink(missing_ok=True)
-launch=run('launch',device['udid'],'org.fengh7097.DVProbe','--keychain-smoke-check','--probe-smoke-check')
+log_report=container/'Documents/dvprobe-log-check.json'
+log_report.unlink(missing_ok=True)
+launch=run('launch',device['udid'],'org.fengh7097.DVProbe','--keychain-smoke-check','--probe-smoke-check','--session-log-smoke-check')
 match=re.search(r': (\d+)$',launch)
 assert match,'Launch did not return a process ID'
 pid=int(match.group(1))
@@ -38,10 +40,15 @@ assert probe_report.exists(),'Native probe support did not return its runtime ch
 probe_runtime=json.loads(probe_report.read_text())
 (root/'Artifacts/simulator-probe.json').write_text(json.dumps(probe_runtime,ensure_ascii=False,indent=2),encoding='utf-8')
 assert probe_runtime.get('probe_support')=='passed',f'Probe support runtime check failed: {probe_runtime}'
+assert log_report.exists(),'Playback log did not return its runtime check'
+log_runtime=json.loads(log_report.read_text())
+(root/'Artifacts/simulator-session-log.json').write_text(json.dumps(log_runtime,ensure_ascii=False,indent=2),encoding='utf-8')
+assert log_runtime.get('session_log')=='passed',f'Playback log runtime check failed: {log_runtime}'
 run('io',device['udid'],'screenshot',str(root/'Artifacts/simulator-smoke.png'))
 result={'simulator':device['name'],'launch':launch,'pid':pid,'alive_after_seconds':4,
         'keychain':runtime['keychain'],
         'probe_support':probe_runtime['probe_support'],
+        'session_log':log_runtime['session_log'],
         'checks':'安装、启动、同一进程存活、Keychain 写读更新删除；不登录账号、不冒充真机硬解或杜比验证'}
 (root/'Artifacts/simulator-smoke.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
 print(json.dumps(result,ensure_ascii=False,indent=2))
