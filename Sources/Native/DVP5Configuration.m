@@ -128,7 +128,8 @@ NSString *DVDescribeFormat(CMVideoFormatDescriptionRef format) {
     CMVideoDimensions dim=CMVideoFormatDescriptionGetDimensions(format);
     NSDictionary *extensions=(__bridge NSDictionary *)CMFormatDescriptionGetExtensions(format);
     NSDictionary *atoms=extensions[(__bridge NSString *)kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms];
-    NSData *json=[NSJSONSerialization dataWithJSONObject:readableValue(extensions ?: @{}) options:NSJSONWritingSortedKeys error:NULL];
+    NSData *json=[NSJSONSerialization dataWithJSONObject:readableValue(extensions ?: @{})
+        options:NSJSONWritingSortedKeys | NSJSONWritingWithoutEscapingSlashes error:NULL];
     NSString *dump=json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : [extensions description];
     NSString *boxes=[[[atoms allKeys] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "];
     return [NSString stringWithFormat:@"codec='%c%c%c%c' (0x%08X) %d×%d；实际 atoms=[%@]\nCMFormatDescriptionGetExtensions=%@",

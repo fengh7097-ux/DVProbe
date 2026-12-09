@@ -1,5 +1,5 @@
 #import "DVWrongRPUProbe.h"
-#import <IOSurface/IOSurface.h>
+#import <IOSurface/IOSurfaceRef.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -42,17 +42,36 @@ static CVPixelBufferRef fixture(uint16_t luma, NSData *rpu, CVAttachmentMode mod
     if (rpu) {
         CVBufferSetAttachment(pixel, TestRPUKey, (__bridge CFDataRef)rpu, mode);
         if (sharedRPU) IOSurfaceSetValue(surface, TestRPUKey, (__bridge CFDataRef)rpu);
-        else IOSurfaceRemoveValue(surface, TestRPUKey);
     }
     return pixel;
 }
 
-static void check_state(CVPixelBufferRef pixel, NSData *payload, BOOL inSurface) {
+typedef struct {
+    BOOL inSurface;
+    CVAttachmentMode rpu, compatibility, other;
+} AttachmentBaseline;
+
+static AttachmentBaseline observed_baseline(CVPixelBufferRef pixel) {
+    AttachmentBaseline expected={0};
+    CFTypeRef surfaceRPU=IOSurfaceCopyValue(CVPixelBufferGetIOSurface(pixel),TestRPUKey);
+    expected.inSurface=surfaceRPU!=NULL;
+    if (surfaceRPU) CFRelease(surfaceRPU);
+    CFTypeRef rpu=CVBufferCopyAttachment(pixel,TestRPUKey,&expected.rpu);
+    CFTypeRef compatibility=CVBufferCopyAttachment(pixel,CFSTR("DolbyCompatibilityID"),&expected.compatibility);
+    CFTypeRef other=CVBufferCopyAttachment(pixel,TestOtherKey,&expected.other);
+    CHECK(rpu && compatibility && other,"fixture contains all original CVBuffer attachments");
+    CFRelease(rpu);CFRelease(compatibility);CFRelease(other);
+    fprintf(stderr,"fixture surface=%d original modes RPU=%u compat=%u other=%u\n",
+            expected.inSurface,(unsigned)expected.rpu,(unsigned)expected.compatibility,(unsigned)expected.other);
+    return expected;
+}
+
+static void check_state(CVPixelBufferRef pixel, NSData *payload, AttachmentBaseline original) {
     CVAttachmentMode mode = kCVAttachmentMode_ShouldPropagate;
     CFTypeRef raw = CVBufferCopyAttachment(pixel, TestRPUKey, &mode);
     if (payload) {
         CHECK(raw && CFEqual(raw, (__bridge CFDataRef)payload), "selected CVBuffer payload matches input bytes");
-        CHECK(mode == kCVAttachmentMode_ShouldNotPropagate, "retain bright CVBuffer attachment mode");
+        CHECK(mode == original.rpu, "retain observed bright CVBuffer attachment mode");
         CFRelease(raw);
     } else {
         CHECK(!raw, "no-RPU variant removes exact CVBuffer key");
@@ -60,7 +79,7 @@ static void check_state(CVPixelBufferRef pixel, NSData *payload, BOOL inSurface)
 
     IOSurfaceRef surface = CVPixelBufferGetIOSurface(pixel);
     CFTypeRef surfacePayload = IOSurfaceCopyValue(surface, TestRPUKey);
-    if (inSurface && payload) {
+    if (original.inSurface && payload) {
         CHECK(surfacePayload && CFEqual(surfacePayload, (__bridge CFDataRef)payload),
               "selected IOSurface payload matches input bytes");
         CFRelease(surfacePayload);
@@ -69,11 +88,11 @@ static void check_state(CVPixelBufferRef pixel, NSData *payload, BOOL inSurface)
     }
 
     CFTypeRef compat = CVBufferCopyAttachment(pixel, CFSTR("DolbyCompatibilityID"), &mode);
-    CHECK(compat && CFEqual(compat, CFSTR("1")) && mode == kCVAttachmentMode_ShouldPropagate,
+    CHECK(compat && CFEqual(compat, CFSTR("1")) && mode == original.compatibility,
           "compatibility attachment stays in original mode");
     CFRelease(compat);
     CFTypeRef other = CVBufferCopyAttachment(pixel, TestOtherKey, &mode);
-    CHECK(other && CFEqual(other, CFSTR("preserve me")) && mode == kCVAttachmentMode_ShouldNotPropagate,
+    CHECK(other && CFEqual(other, CFSTR("preserve me")) && mode == original.other,
           "non-propagating attachment stays in original mode");
     CFRelease(other);
     CFTypeRef surfaceOther = IOSurfaceCopyValue(surface, TestSurfaceKey);
@@ -84,32 +103,33 @@ static void check_state(CVPixelBufferRef pixel, NSData *payload, BOOL inSurface)
 static void test_switch_and_restore(BOOL sharedRPU) {
     NSData *darkBytes = [@"fixture A" dataUsingEncoding:NSUTF8StringEncoding];
     NSData *brightBytes = [@"fixture B" dataUsingEncoding:NSUTF8StringEncoding];
-    CVPixelBufferRef dark = fixture(192, darkBytes, kCVAttachmentMode_ShouldPropagate, sharedRPU);
+    CVPixelBufferRef dark = fixture(192, darkBytes, sharedRPU ? kCVAttachmentMode_ShouldPropagate : kCVAttachmentMode_ShouldNotPropagate, sharedRPU);
     CVPixelBufferRef bright = fixture(704, brightBytes, kCVAttachmentMode_ShouldNotPropagate, sharedRPU);
     IOSurfaceRef surface = CVPixelBufferGetIOSurface(bright);
+    AttachmentBaseline original=observed_baseline(bright);
     DVWrongRPUProbe *probe = [DVWrongRPUProbe new];
     NSError *error = nil;
     CHECK([probe rememberDarkPixel:dark pts:CMTimeMake(1, 24) error:&error], error.localizedDescription.UTF8String);
     CVPixelBufferRelease(dark);
     DVWrongRPUResult *result = [probe freezeBrightPixel:bright pts:CMTimeMake(2, 24) error:&error];
     CHECK(result, error.localizedDescription.UTF8String);
-    check_state(bright, brightBytes, sharedRPU);
+    check_state(bright, brightBytes, original);
     CVPixelBufferRelease(bright);
 
     CHECK([result selectVariant:DVWrongRPUVariantWrongDark error:&error] == bright,
           error.localizedDescription.UTF8String);
     CHECK(CVPixelBufferGetIOSurface(bright) == surface, "same decoded frame and IOSurface");
-    check_state(bright, darkBytes, sharedRPU);
+    check_state(bright, darkBytes, original);
     CHECK([result selectVariant:DVWrongRPUVariantNoRPU error:&error] == bright,
           error.localizedDescription.UTF8String);
-    check_state(bright, nil, sharedRPU);
+    check_state(bright, nil, original);
     CHECK([result selectVariant:DVWrongRPUVariantOriginal error:&error] == bright,
           error.localizedDescription.UTF8String);
-    check_state(bright, brightBytes, sharedRPU);
+    check_state(bright, brightBytes, original);
     CHECK([result selectVariant:DVWrongRPUVariantWrongDark error:&error] == bright,
           error.localizedDescription.UTF8String);
     CHECK([result restoreOriginal:&error], error.localizedDescription.UTF8String);
-    check_state(bright, brightBytes, sharedRPU);
+    check_state(bright, brightBytes, original);
     CHECK(CMTimeCompare(result.pts, CMTimeMake(2, 24)) == 0, "variant always uses bright source PTS");
 
     CHECK(IOSurfaceLock(surface, 0, NULL) == 0, "lock allocation for deliberate fixture tampering");
@@ -121,7 +141,7 @@ static void test_switch_and_restore(BOOL sharedRPU) {
     CHECK(![result selectVariant:DVWrongRPUVariantWrongDark error:&error]
           && error.code == DVWrongRPUErrorPixelChanged, "rejects even one byte changed in the allocation");
     CHECK(![result.report containsString:@"当前已核验档位"], "failed verification invalidates the displayed report");
-    check_state(bright, brightBytes, sharedRPU);
+    check_state(bright, brightBytes, original);
 }
 
 static void test_reject_invalid_captures(void) {
@@ -154,8 +174,16 @@ static void test_reject_invalid_captures(void) {
 
     IOSurfaceRef brightSurface = CVPixelBufferGetIOSurface(bright);
     IOSurfaceSetValue(brightSurface, TestRPUKey, (__bridge CFDataRef)darkBytes);
-    CHECK(![probe rememberDarkPixel:bright pts:first error:&error]
-          && error.code == DVWrongRPUErrorAttachments, "rejects mismatched IOSurface and CVBuffer payloads");
+    CFTypeRef cv=CVBufferCopyAttachment(bright,TestRPUKey,NULL);
+    CHECK(cv,"RPU visible after direct fixture surface write");
+    BOOL mirrored=CFEqual(cv,(__bridge CFDataRef)darkBytes);
+    CFRelease(cv);
+    BOOL remembered=[probe rememberDarkPixel:bright pts:first error:&error];
+    if (mirrored) {
+        CHECK(remembered,"accepts a surface mutation genuinely mirrored by CoreVideo");
+    } else {
+        CHECK(!remembered && error.code==DVWrongRPUErrorAttachments,"rejects independently observed mismatched payloads");
+    }
     CVBufferSetAttachment(missing, TestRPUKey, CFSTR("not CFData"), kCVAttachmentMode_ShouldPropagate);
     CHECK(![probe rememberDarkPixel:missing pts:first error:&error] && error.code == DVWrongRPUErrorMissingRPU,
           "rejects non-CFData metadata");

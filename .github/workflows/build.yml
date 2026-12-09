@@ -66,10 +66,11 @@ jobs:
         with:
           name: native-dependencies
           path: Vendor
+      - name: Test native CoreMedia and IOSurface probes
+        run: bash Scripts/test-native-probe.sh
       - name: Build unsigned device app and run simulator smoke check
-        run: |
-          bash Scripts/test-native-probe.sh
-          bash Scripts/build-app.sh
+        if: ${{ !cancelled() }}
+        run: bash Scripts/build-app.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:

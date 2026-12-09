@@ -1,6 +1,6 @@
 #import "DVWrongRPUProbe.h"
 #import <CommonCrypto/CommonDigest.h>
-#import <IOSurface/IOSurface.h>
+#import <IOSurface/IOSurfaceRef.h>
 #include <string.h>
 
 NSErrorDomain const DVWrongRPUErrorDomain = @"DVWrongRPUErrorDomain";
