@@ -10,4 +10,4 @@ iPhone 杜比视界最小验证宿主。只接光鸭、只浏览目录和选文�
 
 编译和交付方式见 `docs/BUILD.md`。画面和诊断信息不等于“已证明杜比点亮”；最终效果由用户在 iPhone 真机判断。
 
-[已通过的云端构建](https://github.com/fengh7097-ux/DVProbe/actions/runs/48200264280)：设备/模拟器编译、启动与 Keychain 存取检查通过；原始失败与修复过程见 [验证记录](docs/验证记录.md)。IPA 对应 App 源码提交 `ac2c5ff`，真机扫码和播放待用户验收。
+[登录恢复修正版的云端构建](https://github.com/fengh7097-ux/DVProbe/actions/runs/48205994396)：17 项协议回归、设备/模拟器编译、启动与 Keychain 存取检查通过。交付版为 `0.1.1(2)`，仅修正生成器的版本字段，可执行文件与通过构建的 `64641b7` 一致；原始失败、逐项封包校验及未验证事项见 [本轮诊断记录](.bug-hunts/2026-12-09-login-network-lost.md)。手机扫码和播放仍待用户验收。

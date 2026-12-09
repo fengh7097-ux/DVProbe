@@ -42,8 +42,38 @@ Apple 对 -1005 的说明：[QA1941](https://developer.apple.com/library/archive
 
 最终协议测试的 macOS 运行器排队超过 7 分钟。依据 [GitHub 官方 Ubuntu 24.04 镜像软件清单](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md) 的预装 Swift，将纯 Foundation 协议测试改到 Ubuntu；只对 Linux 条件导入 FoundationNetworking。iOS 编译、Keychain 实测和模拟器检查仍在 macOS，未用 Linux 冒充苹果平台验证。取消已被替代的排队任务，不无改动重试。
 
-## 待收尾
+## 最终协议回归结果
 
-- 原始失败输出、通过输出及构建链接。
-- 客户端可复现原因与底层未验证事项分开记录。
-- 确认临时探针已清理；阶段提示仅含固定阶段、时间、错误码、次数、前后台状态。
+[48205994396](https://github.com/fengh7097-ux/DVProbe/actions/runs/48205994396) 全部成功，编译源码 `64641b78ac3379eef9f19c61f86feae4cf92585e`。Ubuntu / Swift 6.4.3：`Executed 17 tests, with 0 failures`；C 边界与依赖检查也通过。macOS 上设备/模拟器均 `BUILD SUCCEEDED`；iPhone 16 Pro 模拟器同一 PID 存活、Keychain 写读更新删除通过，截图为正常待登录页。原始输出保存本机 `.local/48205994396-protocol-green.log` 和 `Artifacts/LoginFix-0.1.1`，不包含用户凭据。
+
+## 诊断结论
+
+**已复现的原因：**客户端把单次网络故障当作整个登录失败，并清掉待授权流程；没有前后台轮询约束；通用网络错误没有请求阶段。首次修复后审查另复现了退避累加与迟到场景事件问题，已分别用失败用例锁定再修复。它们解释了为什么旧版不能从这类连接中断恢复，不证明真机 TCP 为什么断开。
+
+**修复：**保留未过期设备码、按前后台暂停/恢复、只在设备授权轮询中做有上限的暂时网络恢复、正常回执重置暂时退避、场景事件递增编号、固定阶段/时间/错误码提示。证据为两轮 RED 和最终 17 项 GREEN；真实 iPhone 仍需用户按同一操作再验一次。
+
+**被推翻：**没有写入被实验推翻的假设；假设1/2/3/5/6均被测试复现，假设4保持未验证，不能因修复通过就升级为真机根因。
+
+**影响范围：**`GuangyaClient.beginLogin/waitForLogin/api/refresh` 的错误被加上固定阶段；只有 `waitForLogin` 新增网络恢复。刷新 token 没增加重放，目录/下载没有自动网络重放。`APITransport`只保留URLError数值供上层分类。Native/VideoToolbox/libdovi与包处理代码相对首包无差异。
+
+**仍待确认：**目标 iPhone 的最终登录与目录结果、实际 TCP 断线源头（客户端后台、网络链路、服务端或中间代理）；没有真机网络日志时不编造归因。过程未申请密码/token，也没有用用户账号访问网盘。
+
+**探针清理：**源码/测试/脚本搜索 `BUGHUNT` 无临时探针；保留的六条阶段提示是本轮诊断交付的一部分，不含 URL、device code、账号标识或回执正文。
+
+## 版本字段与最终封包
+
+核对发现 XcodeGen 的 Info.plist 默认值覆盖了版本设置：CI 中可执行文件和所有检查正确，但 IPA 的版本为 `1.0(1)`。`project.yml` 现在显式把两个 Info 字段绑定到 `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`，未来构建会直接得到 `0.1.1(2)`。
+
+当前交付对已经通过 macOS 编译和运行检查的**未签名** IPA 只重封两个版本字段，用 `Scripts/repackage-version.py` 逐项验证除 Info.plist 外的每个 ZIP 条目内容完全相同，Info 字典也仅改版本字段。没有重新编译或改动任何可执行代码。
+
+```text
+原 CI IPA SHA-256: fe5ee4ed38b2d4f7c16fb43b57a481e5910e1d868187027a3386918b590c8935
+交付 IPA SHA-256: 54f5f9d993fed288be3415c798fae878726e63364ba3e13c9f304d805f15a8ea
+可执行文件 SHA-256: 736f25596becb30ad1a8ebf47324a5ad4abe463f8054987560c6749f6d5c1bef
+版本: 0.1.1 (2)
+大小: 810002 字节
+```
+
+重封工具首次验证暴露 `BadZipFile: Bad magic number for file header`，根因为复用的 ZipInfo 对象被写入器改变内存偏移；已改成复制 ZipInfo，重新执行全部逐项校验通过，原始 CI 输入哈希不变。
+
+交付位置：桌面 `DVProbe-0.1.1-unsigned.ipa`。按用户明确要求，核验新版后删除桌面旧文件 `DVProbe-unsigned.ipa`，不删除源代码、诊断证据或手机上的 App。手机由用户覆盖安装并生成新二维码，按原操作切到光鸭确认再返回。真实手机结果仍需此次验收；若失败，先记录新版阶段提示，再决定是否需要苹果网络日志。

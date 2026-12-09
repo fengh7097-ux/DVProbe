@@ -28,6 +28,8 @@ targets:
       path: Build/Generated/Info.plist
       properties:
         CFBundleDisplayName: DVProbe
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
