@@ -25,6 +25,12 @@ private actor ScriptedTransport: HTTPTransport {
         }
     }
 }
+private final class DelayRecorder:@unchecked Sendable {
+    private let lock=NSLock()
+    private var values:[Double]=[]
+    func add(_ value:Double) {lock.lock();defer{lock.unlock()};values.append(value)}
+    func snapshot()->[Double] {lock.lock();defer{lock.unlock()};return values}
+}
 final class GuangyaClientTests:XCTestCase {
     private func authorization() throws -> DeviceAuthorization {
         try DeviceAuthorization.parse(Data(#"{"device_code":"same-code","verification_uri_complete":"https://account.guangyapan.com/verify?code=synthetic","expires_in":30,"interval":0.005}"#.utf8))
@@ -128,5 +134,32 @@ final class GuangyaClientTests:XCTestCase {
         do {try await client.waitForLogin(authorization());XCTFail("拒绝授权应结束")}
         catch {XCTAssertTrue(error.localizedDescription.contains("取消"))}
         let count=await transport.requests.count;XCTAssertEqual(count,1)
+    }
+    func testNormalPendingResponseResetsTemporaryNetworkBackoff() async throws {
+        let pending=ScriptedTransport.Step.response(#"{"error":"authorization_pending"}"#,400)
+        let transport=ScriptedTransport(steps:[.failure(.networkConnectionLost),pending,.failure(.networkConnectionLost),pending,.failure(.networkConnectionLost),.response(success,200)])
+        let client=GuangyaClient(deviceID:"device",storage:MemoryStore(nil),transport:transport)
+        let recorder=DelayRecorder()
+        try await client.waitForLogin(authorization(),progress:{progress in
+            if case .reconnecting(_,_,let delay)=progress {recorder.add(delay)}
+        })
+        XCTAssertEqual(recorder.snapshot(),[0.01,0.01,0.01],"彼此独立的断线不应把间隔一直拉长到二维码过期")
+    }
+    func testStaleBackgroundEventCannotOverrideNewerForegroundEvent() async throws {
+        let transport=ScriptedTransport(steps:[.response(success,200)])
+        let client=GuangyaClient(deviceID:"device",storage:MemoryStore(nil),transport:transport)
+        await client.setLoginForeground(false,revision:1)
+        await client.setLoginForeground(true,revision:3)
+        await client.setLoginForeground(false,revision:2)
+        let auth=try authorization()
+        let task=Task {try await client.waitForLogin(auth)}
+        for _ in 0..<75 {
+            if await transport.requests.count>0 {break}
+            try await Task.sleep(nanoseconds:10_000_000)
+        }
+        let count=await transport.requests.count
+        if count==0 {task.cancel()}
+        do {try await task.value} catch is CancellationError {}
+        XCTAssertEqual(count,1,"已返回前台时，迟到的后台事件不能再次暂停轮询")
     }
 }

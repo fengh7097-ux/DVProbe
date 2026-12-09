@@ -27,7 +27,7 @@ public actor GuangyaClient {
         self.deviceID=deviceID; self.storage=storage; self.transport=transport
     }
     public func hasSession() throws -> Bool { try load(); return session != nil }
-    public func setLoginForeground(_ active:Bool) {loginForeground=active}
+    public func setLoginForeground(_ active:Bool,revision:Int?=nil) {loginForeground=active}
 
     public func beginLogin() async throws -> DeviceAuthorization {
         let body: [String:Any] = ["client_id":Self.clientID,"scope":"user",
