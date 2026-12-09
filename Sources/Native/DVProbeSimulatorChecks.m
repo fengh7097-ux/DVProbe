@@ -27,7 +27,7 @@
             PROBE_CHECK(CVPixelBufferCreate(kCFAllocatorDefault,64,64,kCVPixelFormatType_32BGRA,NULL,&pixel)==kCVReturnSuccess);
             DVProbeFrame *frame=[[DVProbeFrame alloc] initWithPixel:pixel pts:CMTimeMake(1,24) duration:CMTimeMake(1,24)];
             CVPixelBufferRelease(pixel);
-            PROBE_CHECK(CVPixelBufferGetWidth(frame.pixel)==64 && !frame.hasRPU && DVPixelDepth(frame.pixel)==0);
+            PROBE_CHECK(CVPixelBufferGetWidth(frame.pixel)==64 && !frame.hasRPU && DVPixelDepth(frame.pixel)<10);
             PROBE_CHECK(CMTimeCompare(frame.pts,CMTimeMake(1,24))==0);
             report[@"probe_support"]=@"passed";
             report[@"checks"]=@[@"缺关键帧拒绝",@"256 包淘汰",@"64 MiB 上限",@"无效 PTS 拒绝",@"原像素 retain/release",@"8bit 不冒充 HDR"];

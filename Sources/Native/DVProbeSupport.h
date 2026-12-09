@@ -29,6 +29,7 @@ unsigned DVPixelDepth(CVPixelBufferRef pixel);
 /* Only converted compressed bytes, never addresses/headers. Bounded to 64 MiB / 256 AUs. */
 @interface DVProbeCache : NSObject
 - (void)append:(NSData *)data pts:(CMTime)pts duration:(CMTime)duration keyframe:(BOOL)keyframe;
+- (void)append:(NSData *)data pts:(CMTime)pts duration:(CMTime)duration timestampSource:(NSString *)source keyframe:(BOOL)keyframe;
 - (BOOL)hasReplayWindowForTarget:(CMTime)target;
 - (DVABResult *)compareFormat:(CMVideoFormatDescriptionRef)format
                specification:(nullable NSDictionary *)specification attributes:(NSDictionary *)attributes

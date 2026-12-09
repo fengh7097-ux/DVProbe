@@ -21,13 +21,23 @@ int main(void) {
     s.actual=0;s.get_status=-12900;CHECK(!dv_propagation_matches(s));
     s.get_status=0;s.set_status=-12900;CHECK(!dv_propagation_matches(s));
     s.set_status=0;s.attempted=false;CHECK(!dv_propagation_matches(s));
-    CHECK(!dv_conversion_verified(0,0,0,8,1,false));
-    CHECK(dv_conversion_verified(99,99,99,8,1,false));
-    CHECK(!dv_conversion_verified(99,98,99,8,1,false));
-    CHECK(!dv_conversion_verified(98,98,99,8,1,false));
-    CHECK(!dv_conversion_verified(99,99,99,7,6,false));
-    CHECK(!dv_conversion_verified(99,99,99,8,4,false));
-    CHECK(!dv_conversion_verified(99,99,99,8,1,true));
+    CHECK(!dv_conversion_verified(0,0,0,8,1,false,0));
+    CHECK(dv_conversion_verified(99,99,99,8,1,false,0));
+    CHECK(!dv_conversion_verified(99,98,99,8,1,false,0));
+    CHECK(!dv_conversion_verified(98,98,99,8,1,false,0));
+    CHECK(!dv_conversion_verified(99,99,99,7,6,false,0));
+    CHECK(!dv_conversion_verified(99,99,99,8,4,false,0));
+    CHECK(!dv_conversion_verified(99,99,99,8,1,true,0));
+    CHECK(!dv_conversion_verified(99,99,99,8,1,false,1)); /* later failure overrides historical 99/99 */
+    CHECK(dv_known_pixel_depth(0x26787630)==10); /* &xv0, Apple TN3121 */
+    CHECK(dv_known_pixel_depth(0x2d787630)==10); /* -xv0 */
+    CHECK(dv_known_pixel_depth(0x78343230)==10);
+    CHECK(dv_known_pixel_depth(0x42475241)==8);
+    CHECK(dv_known_pixel_depth(0x12345678)==0);
+    CHECK(dv_frame_transition(3,3,true)==DV_FRAME_KEEP);
+    CHECK(dv_frame_transition(3,4,true)==DV_FRAME_DISCARD);
+    CHECK(dv_frame_transition(3,4,false)==DV_FRAME_DISCARD);
+    CHECK(dv_frame_transition(3,3,false)==DV_FRAME_RESTART_CLOCK); /* A/B resume keeps the held frame */
     puts("Probe policy: P5 isolation, bounded candidates, honest property and conversion evidence passed");
     return 0;
 }

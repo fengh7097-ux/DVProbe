@@ -30,10 +30,22 @@ int DVHardwareReadback(VTDecompressionSessionRef session,OSStatus *status) {
 }
 unsigned DVPixelDepth(CVPixelBufferRef pixel) {
     OSType type=CVPixelBufferGetPixelFormatType(pixel);
-    if (type==kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange || type==0x78663230 /* xf20 */) return 10;
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 180000 || __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+    if (@available(iOS 18.0,macOS 15.0,*)) {
+        CFDictionaryRef description=CVPixelFormatDescriptionCreateWithPixelFormatType(kCFAllocatorDefault,type);
+        unsigned depth=0;
+        if (description) {
+            CFTypeRef bits=CFDictionaryGetValue(description,kCVPixelFormatBitsPerComponent);
+            int32_t value=0;
+            if (bits && CFGetTypeID(bits)==CFNumberGetTypeID() && CFNumberGetValue(bits,kCFNumberSInt32Type,&value) && value>0) depth=(unsigned)value;
+            CFRelease(description);
+        }
+        if (depth) return depth;
+    }
+#endif
     if (type==kCVPixelFormatType_64RGBAHalf) return 16;
     if (type==kCVPixelFormatType_128RGBAFloat) return 32;
-    return 0; /* Unknown is not proof of >=10 bits. */
+    return dv_known_pixel_depth(type); /* Unknown is not proof of >=10 bits. */
 }
 static NSString *digest_data(NSData *data) {
     if (!data) return @"无 CFData";
@@ -77,6 +89,7 @@ static NSString *digest_data(NSData *data) {
 @property(nonatomic) CMTime pts;
 @property(nonatomic) CMTime duration;
 @property(nonatomic) BOOL keyframe;
+@property(nonatomic,copy) NSString *timestampSource;
 @end
 @implementation DVCompressedAU
 @end
@@ -95,7 +108,7 @@ static void capture_output(void *context,void *source,OSStatus status,VTDecodeIn
     DVCapture *capture=(__bridge DVCapture *)context;
     @synchronized (capture) {
         if (status) capture.error=status;
-        if (pixel && CMTIME_IS_NUMERIC(pts) && CMTimeCompare(pts,capture.target)==0)
+        if (pixel && !capture.frame && CMTIME_IS_NUMERIC(pts) && CMTimeCompare(pts,capture.target)==0)
             capture.frame=[[DVProbeFrame alloc] initWithPixel:pixel pts:pts duration:duration];
     }
 }
@@ -133,28 +146,41 @@ static NSString *pixel_digest(CVPixelBufferRef pixel) {
 }
 - (instancetype)init { if ((self=[super init])) _units=[NSMutableArray array];return self; }
 - (void)append:(NSData *)data pts:(CMTime)pts duration:(CMTime)duration keyframe:(BOOL)keyframe {
-    DVCompressedAU *unit=[DVCompressedAU new];unit.data=data;unit.pts=pts;unit.duration=duration;unit.keyframe=keyframe;
+    [self append:data pts:pts duration:duration timestampSource:@"未提供" keyframe:keyframe];
+}
+- (void)append:(NSData *)data pts:(CMTime)pts duration:(CMTime)duration timestampSource:(NSString *)source keyframe:(BOOL)keyframe {
+    DVCompressedAU *unit=[DVCompressedAU new];unit.data=data;unit.pts=pts;unit.duration=duration;unit.keyframe=keyframe;unit.timestampSource=source;
     [_units addObject:unit];_bytes+=data.length;
     while (_bytes>64*1024*1024 || _units.count>256) {_bytes-=_units.firstObject.data.length;[_units removeObjectAtIndex:0];}
 }
-- (NSRange)replayRangeForTarget:(CMTime)target {
+- (NSRange)replayRangeForTarget:(CMTime)target reason:(NSString **)reason {
+    if (reason) *reason=@"缓存内没有目标帧及其前置关键帧（上限 64 MiB / 256 包）";
     if (!CMTIME_IS_NUMERIC(target)) return NSMakeRange(NSNotFound,0);
     NSInteger targetIndex=-1,start=-1;
-    for (NSUInteger i=0;i<_units.count;i++) if (CMTIME_IS_NUMERIC(_units[i].pts) && CMTimeCompare(_units[i].pts,target)==0) {targetIndex=(NSInteger)i;break;}
+    for (NSUInteger i=0;i<_units.count;i++) if (CMTIME_IS_NUMERIC(_units[i].pts) && CMTimeCompare(_units[i].pts,target)==0) {
+        if (targetIndex>=0) {if (reason) *reason=@"目标时间戳重复，无法证明同一 AU；拒绝含糊的同帧对照";return NSMakeRange(NSNotFound,0);}
+        targetIndex=(NSInteger)i;
+    }
     if (targetIndex>=0) for (NSInteger i=0;i<=targetIndex;i++) if (_units[(NSUInteger)i].keyframe) start=i;
-    return start<0 ? NSMakeRange(NSNotFound,0) : NSMakeRange((NSUInteger)start,_units.count-(NSUInteger)start);
+    if (start<0) return NSMakeRange(NSNotFound,0);
+    for (NSInteger i=start;i<=targetIndex;i++) for (NSInteger j=start;j<i;j++) if (CMTimeCompare(_units[(NSUInteger)i].pts,_units[(NSUInteger)j].pts)==0) {
+        if (reason) *reason=@"回放 GOP 有重复时间戳，无法保证帧身份，已拒绝";return NSMakeRange(NSNotFound,0);
+    }
+    /* Input is in decoding order. FinishDelayedFrames releases the target without decoding later AUs. */
+    return NSMakeRange((NSUInteger)start,(NSUInteger)(targetIndex-start+1));
 }
-- (BOOL)hasReplayWindowForTarget:(CMTime)target {return [self replayRangeForTarget:target].location!=NSNotFound;}
+- (BOOL)hasReplayWindowForTarget:(CMTime)target {return [self replayRangeForTarget:target reason:NULL].location!=NSNotFound;}
 - (DVABResult *)compareFormat:(CMVideoFormatDescriptionRef)format specification:(NSDictionary *)specification attributes:(NSDictionary *)attributes target:(CMTime)target stopped:(BOOL (^)(void))stopped {
     DVABResult *result=[DVABResult new];
-    NSRange range=[self replayRangeForTarget:target];
-    if (range.location==NSNotFound) {result.report=@"同帧探针未完成：缓存内没有目标帧及其前置关键帧（上限 64 MiB / 256 包）；稍后重新触发。";return result;}
+    NSString *reason=nil;NSRange range=[self replayRangeForTarget:target reason:&reason];
+    if (range.location==NSNotFound) {result.report=[@"同帧探针未完成：" stringByAppendingString:reason];return result;}
     NSArray<DVCompressedAU *> *units=[_units subarrayWithRange:range];
     CC_SHA256_CTX inputHash;CC_SHA256_Init(&inputHash);
     for (DVCompressedAU *unit in units) CC_SHA256_Update(&inputHash,unit.data.bytes,(CC_LONG)unit.data.length);
     unsigned char bytes[CC_SHA256_DIGEST_LENGTH];CC_SHA256_Final(bytes,&inputHash);
     NSMutableString *inputDigest=[NSMutableString string];for (unsigned i=0;i<sizeof(bytes);i++) [inputDigest appendFormat:@"%02x",bytes[i]];
-    NSMutableString *report=[NSMutableString stringWithFormat:@"同帧探针：目标源 PTS=%.6fs；同一转换后输入 %lu 包\n输入 SHA256=%@",CMTimeGetSeconds(target),(unsigned long)units.count,inputDigest];
+    NSMutableString *report=[NSMutableString stringWithFormat:@"同帧探针：目标时间=%.6fs（%@）；同一转换后输入 %lu 包\n输入 SHA256=%@",CMTimeGetSeconds(target),units.lastObject.timestampSource,(unsigned long)units.count,inputDigest];
+    NSMutableArray<NSString *> *pixelDigests=[NSMutableArray array];
     for (unsigned mode=0;mode<2 && !stopped();mode++) {
         BOOL enabled=mode==0;VTDecompressionSessionRef session=NULL;
         DVCapture *capture=[DVCapture new];capture.target=target;
@@ -186,13 +212,21 @@ static NSString *pixel_digest(CVPixelBufferRef pixel) {
             [report appendFormat:@"\nDecode/Finish/Wait OSStatus=%@；硬解实际=%@（Get %@）；位深=%u",DVStatus(status),hardware<0 ? @"未知" : (hardware ? @"true" : @"false"),DVStatus(hardwareStatus),depth];
             if (!status && hardware==1 && depth>=10 && capture.frame && !stopped()) {
                 if (enabled) result.onFrame=capture.frame;else result.offFrame=capture.frame;
-                [report appendFormat:@"\n像素 SHA256=%@\nRPU：%@",pixel_digest(capture.frame.pixel),capture.frame.rpuDescription];
+                NSString *digest=pixel_digest(capture.frame.pixel);[pixelDigests addObject:digest];
+                [report appendFormat:@"\n像素 SHA256=%@\nRPU：%@",digest,capture.frame.rpuDescription];
             } else [report appendString:@"\n此档无合格的同 PTS 硬解帧，不计为成功。"];
         }
         VTDecompressionSessionInvalidate(session);CFRelease(session);
         if (!result.onFrame && enabled) break;
     }
-    [report appendString:(result.onFrame && result.offFrame) ? @"\n同帧 A/B 已准备；开关切换原系统像素缓冲及附件。像素/附件差异只证明此边界的差异；相同不能判杜比关闭。" : @"\n同帧 A/B 不完整，不进行伪切换。"];
+    if (result.onFrame && result.offFrame) {
+        [report appendFormat:@"\n软件对照：两档属性 true/false 均已读回；RPU 附件：开=%@ / 关=%@。",result.onFrame.hasRPU ? @"有" : @"无",result.offFrame.hasRPU ? @"有" : @"无"];
+        if (pixelDigests.count==2 && pixelDigests[0].length==64 && pixelDigests[1].length==64)
+            [report appendFormat:@"原始解码像素%@。",[pixelDigests[0] isEqualToString:pixelDigests[1]] ? @"相同" : @"不同"];
+        else [report appendString:@"此格式无法比较原始像素摘要。"];
+        if (result.onFrame.hasRPU!=result.offFrame.hasRPU) [report appendString:@"已检测到 VT 输出端的逐帧杜比元数据传播差异。"];
+        [report appendString:@"\n同帧 A/B 已准备；开关切换原系统像素缓冲及附件。像素/附件差异只证明此边界的差异；相同不能判杜比关闭。"];
+    } else [report appendString:@"\n同帧 A/B 不完整，不进行伪切换。"];
     [report appendString:@"\n最终屏幕是否应用杜比映射：无公开消费回执，仍未直接验证。"];
     result.report=report;return result;
 }

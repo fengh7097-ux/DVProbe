@@ -202,6 +202,7 @@ struct NativeVideo:UIViewRepresentable {
     let onDiagnostics:(String)->Void
     final class Coordinator {
         var player:DVNativePlayer?
+        var metadataEnabled=true
         var probeGeneration=0
         var resumeGeneration=0
     }
@@ -209,13 +210,16 @@ struct NativeVideo:UIViewRepresentable {
     func makeUIView(context:Context)->VideoSurface {
         let view=VideoSurface();view.backgroundColor = .black
         let player=DVNativePlayer(layer:view.layer as! AVSampleBufferDisplayLayer,diagnostics:onDiagnostics)
-        context.coordinator.player=player
+        context.coordinator.player=player;context.coordinator.metadataEnabled=metadataEnabled
         player.setMetadataPropagation(enabled:metadataEnabled)
         player.play(url:ticket.url,headers:ticket.headers);return view
     }
     func updateUIView(_ view:VideoSurface,context:Context) {
         guard let player=context.coordinator.player else{return}
-        player.setMetadataPropagation(enabled:metadataEnabled)
+        if context.coordinator.metadataEnabled != metadataEnabled {
+            context.coordinator.metadataEnabled=metadataEnabled
+            player.setMetadataPropagation(enabled:metadataEnabled)
+        }
         if context.coordinator.probeGeneration != probeGeneration {
             context.coordinator.probeGeneration=probeGeneration;player.requestSameFrameProbe()
         }
