@@ -13,7 +13,7 @@ if device['state']!='Booted': run('boot',device['udid'])
 run('bootstatus',device['udid'],'-b')
 app=root/'Build/Simulator/Build/Products/Debug-iphonesimulator/DVProbe.app'
 run('install',device['udid'],str(app))
-launch=run('launch',device['udid'],'org.fengh7097.DVProbe')
+launch=run('launch',device['udid'],'org.fengh7097.DVProbe','--keychain-smoke-check')
 match=re.search(r': (\d+)$',launch)
 assert match,'Launch did not return a process ID'
 pid=int(match.group(1))
@@ -22,8 +22,18 @@ processes=run('spawn',device['udid'],'launchctl','list')
 alive=any(len(parts)==3 and parts[0]==str(pid) and 'org.fengh7097.DVProbe' in parts[2]
           for line in processes.splitlines() if (parts:=line.split(None,2)))
 assert alive,'Launched app process exited before smoke check'
+container=Path(run('get_app_container',device['udid'],'org.fengh7097.DVProbe','data'))
+report=container/'Documents/dvprobe-runtime-check.json'
+for _ in range(20):
+    if report.exists():break
+    time.sleep(1)
+assert report.exists(),'App did not return its Keychain runtime check'
+runtime=json.loads(report.read_text())
+(root/'Artifacts/simulator-keychain.json').write_text(json.dumps(runtime,ensure_ascii=False,indent=2),encoding='utf-8')
+assert runtime.get('keychain')=='passed',f'Keychain runtime check failed: {runtime}'
 run('io',device['udid'],'screenshot',str(root/'Artifacts/simulator-smoke.png'))
 result={'simulator':device['name'],'launch':launch,'pid':pid,'alive_after_seconds':4,
-        'checks':'安装、启动、进程存活；不登录账号、不冒充真机硬解或杜比验证'}
+        'keychain':runtime['keychain'],
+        'checks':'安装、启动、同一进程存活、Keychain 写读更新删除；不登录账号、不冒充真机硬解或杜比验证'}
 (root/'Artifacts/simulator-smoke.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
 print(json.dumps(result,ensure_ascii=False,indent=2))

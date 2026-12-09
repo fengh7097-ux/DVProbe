@@ -31,6 +31,9 @@ import DVProbeCore
     }
     func restore() async {
         do {
+#if targetEnvironment(simulator)
+            try SimulatorChecks.runIfRequested()
+#endif
             loggedIn=try await client.hasSession()
             if loggedIn { await load(reset:true) } else { status="请扫码登录光鸭" }
         } catch { status=error.localizedDescription }

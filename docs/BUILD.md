@@ -9,7 +9,7 @@ GitHub Actions 的 `Build unsigned IPA` 会运行以下检查：
 1. Ubuntu 编译执行纯 C 边界测试；macOS 执行 Swift token 轮换、401 有限重试、分页与回执解析测试。测试使用虚构凭据，不访问用户账号。
 2. 从固定源码提交构建 FFmpeg 与 libdovi，分别生成 iPhoneOS arm64 和 iPhone Simulator arm64 静态库。FFmpeg 只启用 MOV/Matroska 拆包、HEVC parser 和 HTTPS 读取，未使用其视频解码器。`native-dependencies` 工件保存库、头文件、许可证和 FFmpeg 配置，可用于重新链接本 App。
 3. XcodeGen 生成工程，Xcode 编译无签名 Release 设备包，检查 Mach-O 架构、平台、最低版本及无签名状态，再封装 `Payload/DVProbe.app`。
-4. 编译模拟器版本，安装并启动；确认进程存活并截图。模拟器不做扫码登录和杜比判定。
+4. 编译模拟器版本，使用仅模拟器的临时 ad-hoc 签名，安装并启动；确认同一进程存活、Keychain 真实写入/读取/更新/删除均通过并截图。隔离夹具和临时应用标识不进入设备 IPA。模拟器不做扫码登录和杜比判定。
 
 macOS 本地复现需要 Xcode、XcodeGen、Rust stable、Python 3：
 
