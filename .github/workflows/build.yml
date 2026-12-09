@@ -1,0 +1,21 @@
+name: Build unsigned IPA
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bitstream-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test HEVC and Dolby configuration boundaries
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -I Sources/DOVICore/include Tests/BitstreamTests.c Sources/DOVICore/DVBitstream.c -o /tmp/bitstream-tests
+          /tmp/bitstream-tests
+  protocol-tests:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test token rotation and cloud response parsing
+        run: swift test
