@@ -1,0 +1,75 @@
+name: DVProbe
+options:
+  deploymentTarget:
+    iOS: '17.0'
+packages:
+  DVProbeCore:
+    path: .
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ''
+    ENABLE_BITCODE: NO
+    CLANG_ENABLE_MODULES: YES
+targets:
+  DVProbe:
+    type: application
+    platform: iOS
+    deploymentTarget: '17.0'
+    sources:
+      - Sources/DVProbeApp
+      - Sources/Native
+      - Sources/DOVICore
+    resources:
+      - Resources
+    info:
+      path: Build/Generated/Info.plist
+      properties:
+        CFBundleDisplayName: DVProbe
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.fengh7097.DVProbe
+        TARGETED_DEVICE_FAMILY: '1'
+        MARKETING_VERSION: '0.1.0'
+        CURRENT_PROJECT_VERSION: '1'
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Native/DVProbe-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - $(inherited)
+          - $(SRCROOT)/Sources/DOVICore/include
+          - $(SRCROOT)/Vendor/$(PLATFORM_NAME)/include
+        LIBRARY_SEARCH_PATHS:
+          - $(inherited)
+          - $(SRCROOT)/Vendor/$(PLATFORM_NAME)/lib
+        OTHER_LDFLAGS:
+          - $(inherited)
+          - -lavformat
+          - -lavcodec
+          - -lavutil
+          - -ldovi
+          - -lz
+          - -liconv
+          - -lresolv
+    dependencies:
+      - package: DVProbeCore
+        product: DVProbeCore
+      - sdk: UIKit.framework
+      - sdk: WebKit.framework
+      - sdk: AVFoundation.framework
+      - sdk: VideoToolbox.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreVideo.framework
+      - sdk: QuartzCore.framework
+      - sdk: Security.framework
+      - sdk: CoreFoundation.framework
+      - sdk: CFNetwork.framework
+    scheme:
+      gatherCoverageData: false

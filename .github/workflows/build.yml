@@ -45,3 +45,22 @@ jobs:
           path: |
             dependency-build.log
             Build/deps/ffmpeg-*/ffbuild/config.log
+  app:
+    needs: [bitstream-tests, protocol-tests, dependencies]
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-dependencies
+          path: Vendor
+      - name: Build unsigned device app and run simulator smoke check
+        run: bash Scripts/build-app.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: DVProbe-unsigned
+          path: Artifacts
+          if-no-files-found: error
+          retention-days: 14
