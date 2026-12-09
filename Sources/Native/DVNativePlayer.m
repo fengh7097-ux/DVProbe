@@ -28,6 +28,9 @@ typedef struct { uint64_t converted,verified,failures; const char *failureStage;
     uint64_t _compressedSubmitted;
     CFTimeInterval _lastMetricsRequest;
     atomic_bool _metricsPending;
+    id _rendererFailureObserver;
+    BOOL _reportedDecodeFailure;
+    NSError *_rendererDecodeError;
     NSString *_p5FormatLog;
     VTDecompressionSessionRef _decoder;
     CMVideoFormatDescriptionRef _compressed;
@@ -71,6 +74,7 @@ typedef struct { uint64_t converted,verified,failures; const char *failureStage;
 - (void)serviceControls;
 - (void)failRenderer:(NSError *)error stage:(NSString *)stage;
 - (BOOL)restoreWrongSurface;
+- (BOOL)compressedDecoderFailed;
 @end
 
 static int interrupt_read(void *context) {
@@ -172,6 +176,11 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
                 [self report:@"播放管线异常，已停止（未记录地址或凭据）" force:YES];
             }
             @finally {
+                if (self->_rendererFailureObserver) {
+                    [NSNotificationCenter.defaultCenter removeObserver:self->_rendererFailureObserver];
+                    self->_rendererFailureObserver=nil;
+                    [self compressedDecoderFailed];
+                }
                 if (self->_wrongResult) [self restoreWrongSurface];
                 if (self->_decoder) {
                     VTDecompressionSessionWaitForAsynchronousFrames(self->_decoder);
@@ -260,7 +269,8 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
                 atomic_store(&self->_metricsPending,false);
             }];
         }
-        return self.rendererMetrics ?: @"等待读回";
+        return [NSString stringWithFormat:@"readyForDisplay=%@，%@",_layer.readyForDisplay ? @"true" : @"false",
+                self.rendererMetrics ?: @"等待读回"];
     }
     return @"当前系统版本没有此接口";
 }
@@ -559,6 +569,19 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
         if (_decoder) {VTDecompressionSessionInvalidate(_decoder);CFRelease(_decoder);_decoder=NULL;}
         if (_p5) {
             _layerDecodesP5=YES;
+            __weak DVNativePlayer *weakSelf=self;
+            _rendererFailureObserver=[NSNotificationCenter.defaultCenter addObserverForName:AVSampleBufferVideoRendererDidFailToDecodeNotification
+                object:_layer.sampleBufferRenderer queue:nil usingBlock:^(NSNotification *note) {
+                    DVNativePlayer *player=weakSelf;
+                    if (!player) return;
+                    @synchronized (player) {
+                        if (!player->_reportedDecodeFailure) {
+                            player->_reportedDecodeFailure=YES;
+                            id error=note.userInfo[AVSampleBufferVideoRendererDidFailToDecodeNotificationErrorKey];
+                            player->_rendererDecodeError=[error isKindOfClass:NSError.class] ? error : nil;
+                        }
+                    }
+                }];
             _hardware=@"压缩 HEVC/RPU → AVSampleBufferDisplayLayer 内部解码（硬解读回不可用）";
             _creationLog=[_creationLog stringByAppendingString:@"；显式创建失败，改走一次压缩样本显示层入口"];
             [self report:@"P5 备选已选，等待首个随机访问包及系统 renderer 状态。" force:YES];return YES;
@@ -609,6 +632,16 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
     }
     [self report:@"播放中（本轮仅视频，无音频）" force:NO];return YES;
 }
+- (BOOL)compressedDecoderFailed {
+    if (_failed) return YES;
+    NSError *error=nil;
+    @synchronized (self) {
+        if (!_reportedDecodeFailure) return NO;
+        error=_rendererDecodeError;
+    }
+    [self failRenderer:error stage:@"P5 显示层 DidFailToDecode 通知"];
+    return YES;
+}
 - (BOOL)enqueueCompressedP5:(const DVPacket *)accessUnit packet:(AVPacket *)packet pts:(CMTime)pts duration:(CMTime)duration {
     BOOL sync=(packet->flags&AV_PKT_FLAG_KEY)!=0;
     if (!sync) {
@@ -634,6 +667,7 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
     AVSampleBufferVideoRenderer *renderer=_layer.sampleBufferRenderer;
     CFTimeInterval backPressure=0;
     while (![self isStopped]) {
+        if ([self compressedDecoderFailed]) return NO;
         if (renderer.status==AVQueuedSampleBufferRenderingStatusFailed) {[self failRenderer:renderer.error stage:@"P5 压缩显示层"];return NO;}
         if (!renderer.readyForMoreMediaData) {
             if (!backPressure) backPressure=CACurrentMediaTime();
@@ -873,6 +907,7 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
         if (_wrongActions.count) {wrongAction=_wrongActions.firstObject;[_wrongActions removeObjectAtIndex:0];}
     }
     if (_layerDecodesP5) {
+        if ([self compressedDecoderFailed]) return;
         BOOL changed=atomic_exchange(&_metadataDirty,false);
         BOOL probe=atomic_exchange(&_probeRequested,false);
         BOOL resume=atomic_exchange(&_resumeRequested,false);
