@@ -78,7 +78,7 @@ final class APITransport:NSObject,HTTPTransport,URLSessionTaskDelegate,@unchecke
             return (data,http.statusCode)
         } catch let error as URLError {
             if error.code == .cancelled { throw CancellationError() }
-            throw ProbeError.invalid("光鸭网络请求失败（URLError \(error.code.rawValue)）")
+            throw URLError(error.code)
         }
     }
     func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,

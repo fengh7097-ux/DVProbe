@@ -21,6 +21,7 @@ with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as archive:
 meta = {
     'commit': subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
     'bundle_id':info['CFBundleIdentifier'],'minimum_ios':info['MinimumOSVersion'],
+    'version':info['CFBundleShortVersionString'],'build':info['CFBundleVersion'],
     'platform':'iPhoneOS','architecture':'arm64','signed':False,
     'ipa_size':out.stat().st_size,'sha256':hashlib.sha256(out.read_bytes()).hexdigest(),
     'device_dolby_validation':'未验证；用户签名安装后在 iPhone 自行验收',

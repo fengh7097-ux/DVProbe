@@ -13,9 +13,9 @@
 
 | # | 假设 | 什么结果会推翻它 | 观察 | 结论 |
 | --- | --- | --- | --- | --- |
-| 1 | 一次 -1005 就会终止 device-code 轮询，后续成功回执无机会处理 | 注入一次 -1005 后仍能取回并保存后续 grant | 待回归测试 | 待验证 |
-| 2 | 当前轮询没有前后台约束，切到光鸭后仍发起新请求 | 设置非前台后没有网络请求，返回后同码继续 | 待回归测试 | 待验证 |
-| 3 | 当前提示不能辨别失败于发码、取凭据或目录 | 网络错误包含可信的固定阶段及错误码，且无敏感响应/URL | 待回归测试 | 待验证 |
+| 1 | 一次 -1005 就会终止 device-code 轮询，后续成功回执无机会处理 | 注入一次 -1005 后仍能取回并保存后续 grant | 48203819367：首个请求报错后直接抛出 -1005，grant 未处理 | 复现 |
+| 2 | 当前轮询没有前后台约束，切到光鸭后仍发起新请求 | 设置非前台后没有网络请求，返回后同码继续 | 同次测试：后台请求数 1，期望 0 | 复现 |
+| 3 | 当前提示不能辨别失败于发码、取凭据或目录 | 网络错误包含可信的固定阶段及错误码，且无敏感响应/URL | 同次测试：TLS 报错没有“取回登录凭据”阶段；断线也缺阶段 | 复现 |
 | 4 | 真机的 TCP 断开由前后台切换触发 | 同样错误发生于始终前台，或真机日志证明其他链路原因 | 只有操作时序和截图，不能证明 TCP 根因 | 未验证，不能写成已定位 |
 
 Apple 对 -1005 的说明：[QA1941](https://developer.apple.com/library/archive/qa/qa1941/_index.html)。它是进行中的请求连接中断；POST 不能统一无条件重放。本次只评估 OAuth 设备授权本来就需要重复进行的轮询，刷新 token 不增加网络重放。
@@ -25,6 +25,14 @@ Apple 对 -1005 的说明：[QA1941](https://developer.apple.com/library/archive
 先新增测试：短间隔有效 device code；网络脚本返回 -1005 → pending → grant；应能保存 grant。另测后台暂停/前台恢复、连续三次网络失败停止、TLS/授权拒绝不重试、丢失回执后 invalid_grant 明确要求重扫。使用虚构账号，测试不访问用户数据。
 
 命令：`swift test --filter GuangyaClientTests`。必须取得实际失败输出后再实现恢复。
+
+实际执行全套 `swift test`：[48203819367](https://github.com/fengh7097-ux/DVProbe/actions/runs/48203819367)，15 个测试、7 处失败断言（5 个失败测试），原有 9 项及授权拒绝用例通过。代表性原文：`caught error: Error Domain=NSURLErrorDomain Code=-1005`；`XCTAssertEqual failed: ("1") is not equal to ("0") - 后台不应新发轮询`。测试 URL 和 token 字样均为虚构夹具，不是真实用户记录。
+
+## 首次修复方案
+
+仅设备授权轮询对指定暂时性网络错误做最多三次连续请求，指数退避；遵守原 interval/slow_down，不给 refresh-token 请求增加重放。后台暂停新轮询，保留原设备码与有效期，返回前台继续；已发出的请求不因切后台主动取消，以减少已签发 grant 的丢失。若服务器返回 invalid_grant/过期则明确重扫，不凭空恢复未知凭据。
+
+阶段错误保留数值码，不暴露 URL/userInfo/回执；界面保留最近六条时间/前后台/阶段状态。参考 [RFC8628 §3.5](https://www.rfc-editor.org/rfc/rfc8628.html#section-3.5)、[Apple 生命周期](https://developer.apple.com/documentation/uikit/managing-your-app-s-life-cycle)。对真机 TCP 根因仍保留未验证结论。
 
 ## 待收尾
 

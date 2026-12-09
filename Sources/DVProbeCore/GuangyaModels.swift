@@ -2,7 +2,40 @@ import Foundation
 import CoreFoundation
 public enum ProbeError: Error, LocalizedError {
     case invalid(String)
-    public var errorDescription: String? { if case .invalid(let message) = self { return message }; return nil }
+    case network(stage:RequestStage,code:Int,attempts:Int)
+    public var errorDescription: String? {
+        switch self {
+        case .invalid(let message):return message
+        case .network(let stage,let code,let attempts):
+            let detail:String
+            switch code {
+            case -1005:detail="连接中断"
+            case -1001:detail="请求超时"
+            case -1009:detail="网络暂不可用"
+            case -1004:detail="无法连接服务"
+            default:detail="网络请求失败"
+            }
+            return "阶段：\(stage.rawValue)；\(detail)（URLError \(code)，连续 \(attempts) 次）"
+        }
+    }
+}
+public enum RequestStage:String,Sendable {
+    case deviceCode="申请二维码",poll="取回登录凭据",directory="读取目录",download="获取视频地址",refresh="刷新登录凭据"
+}
+public enum LoginProgress:Sendable {
+    case paused,resumed,polling,pending,storing
+    case reconnecting(code:Int,nextAttempt:Int,delay:Double)
+    public var message:String {
+        switch self {
+        case .paused:return "已暂停取回凭据；返回 DVProbe 后继续本次授权"
+        case .resumed:return "已返回前台，继续本次授权"
+        case .polling:return "阶段：取回登录凭据；正在请求光鸭"
+        case .pending:return "阶段：取回登录凭据；光鸭尚未回传授权，继续等待"
+        case .storing:return "阶段：保存登录凭据；已收到授权回执"
+        case .reconnecting(let code,let attempt,let delay):
+            return "阶段：取回登录凭据；URLError \(code)，\(String(format:"%.1f",delay)) 秒后恢复（第 \(attempt)/3 次请求）"
+        }
+    }
 }
 public struct TokenGrant: Codable, Sendable, Equatable {
     public let subject: String

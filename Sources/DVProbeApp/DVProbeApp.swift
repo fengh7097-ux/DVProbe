@@ -22,6 +22,10 @@ import DVProbeCore
     @Published var loginVisible=false
     @Published var playback:PlaybackItem?
     private var loginTask:Task<Void,Never>?
+    private var loginGeneration=0
+    private var loginTrace:[String]=[]
+    private var isForeground=true
+    private var needsDirectoryRefresh=false
     private let client:GuangyaClient
     init() {
         let key="guangya-device-id"
@@ -39,20 +43,49 @@ import DVProbeCore
         } catch { status=error.localizedDescription }
     }
     func login() {
-        loginTask?.cancel();authorization=nil;loginVisible=true;status="获取光鸭二维码…"
+        loginTask?.cancel();loginGeneration+=1
+        let generation=loginGeneration
+        authorization=nil;loginTrace=[];loginVisible=true;recordLogin("阶段：申请二维码")
         loginTask=Task {
             do {
                 let auth=try await client.beginLogin()
-                try Task.checkCancellation();authorization=auth;status="请在官方页面扫码完成授权"
-                try await client.waitForLogin(auth)
+                try Task.checkCancellation()
+                guard generation==loginGeneration else{return}
+                authorization=auth;recordLogin("已取得二维码；请在光鸭确认后返回 DVProbe")
+                try await client.waitForLogin(auth,progress:{[weak self] progress in
+                    Task { @MainActor [weak self] in
+                        guard let self,self.loginGeneration==generation,self.loginVisible else{return}
+                        self.recordLogin(progress.message)
+                    }
+                })
                 try Task.checkCancellation();loginTask=nil;loggedIn=true;loginVisible=false
                 authorization=nil;folders=[Folder(id:"",name:"光鸭")]
-                status="登录成功，会话已保存到本机 Keychain";await load(reset:true)
+                status="登录凭据已保存；阶段：读取目录"
+                if isForeground {await load(reset:true)} else {needsDirectoryRefresh=true}
             } catch is CancellationError { }
-            catch { loginTask=nil;authorization=nil;loginVisible=false;status=error.localizedDescription }
+            catch {
+                guard generation==loginGeneration else{return}
+                loginTask=nil;authorization=nil;loginVisible=false
+                recordLogin(error.localizedDescription)
+            }
         }
     }
-    func cancelLogin() { loginTask?.cancel();loginTask=nil;authorization=nil }
+    func cancelLogin() {
+        if loginTask != nil {loginGeneration+=1}
+        loginTask?.cancel();loginTask=nil;authorization=nil
+    }
+    func sceneChanged(active:Bool) async {
+        isForeground=active
+        await client.setLoginForeground(active)
+        guard isForeground==active else{return}
+        if authorization != nil && loginVisible {recordLogin(active ? "App 返回前台，继续本次授权" : "App 暂离前台，保留本次授权")}
+        if active && needsDirectoryRefresh {needsDirectoryRefresh=false;await load(reset:true)}
+    }
+    private func recordLogin(_ message:String) {
+        let formatter=DateFormatter();formatter.dateFormat="HH:mm:ss"
+        loginTrace.append("\(formatter.string(from:Date())) \(message)")
+        loginTrace=Array(loginTrace.suffix(6));status=loginTrace.joined(separator:"\n")
+    }
     func enter(_ file:DriveFile) async {
         guard !busy else { return }
         if file.isDirectory { folders.append(Folder(id:file.id,name:file.name));await load(reset:true);return }
@@ -72,7 +105,7 @@ import DVProbeCore
             let existing=Set(files.map(\.id))
             files.append(contentsOf:result.files.filter{!existing.contains($0.id)})
             page=next;hasMore=result.hasMore;status="第 \(page+1) 页；已列出 \(files.count) 项"
-        } catch { status=error.localizedDescription }
+        } catch { status="登录凭据已保存；\(error.localizedDescription)" }
     }
 }
 struct PlaybackItem:Identifiable {
@@ -82,6 +115,7 @@ struct PlaybackItem:Identifiable {
 }
 struct BrowserView:View {
     @StateObject private var model=BrowserModel()
+    @Environment(\.scenePhase) private var scenePhase
     var body:some View {
         NavigationStack {
             List {
@@ -108,6 +142,7 @@ struct BrowserView:View {
             }.navigationTitle("DVProbe")
         }
         .task {await model.restore()}
+        .onChange(of:scenePhase,initial:true) {_,phase in Task{await model.sceneChanged(active:phase == .active)}}
         .sheet(isPresented:$model.loginVisible,onDismiss:{model.cancelLogin()}) {
             LoginView(model:model)
         }
