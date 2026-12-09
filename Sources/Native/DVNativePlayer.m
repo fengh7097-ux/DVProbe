@@ -34,7 +34,7 @@
     NSMutableArray<DVFrame *> *_frames;
     BOOL _started, _clockStarted, _p7, _failed;
     int _lengthSize, _videoIndex;
-    CMTime _origin, _fallbackDuration;
+    CMTime _origin, _fallbackDuration, _presentationEnd;
     uint64_t _rpus, _els, _decoded, _displayed;
     NSString *_spec, *_hardware, *_attachmentKeys, *_pixelName;
     OSStatus _propagation;
@@ -139,7 +139,7 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
     _input->interrupt_callback=(AVIOInterruptCB){interrupt_read,(__bridge void *)self};
     AVDictionary *options=NULL;
     av_dict_set(&options,"rw_timeout","15000000",0);
-    av_dict_set(&options,"protocol_whitelist","https,tls,tcp,http",0);
+    av_dict_set(&options,"protocol_whitelist","https,tls,tcp",0);
     av_dict_set(&options,"user_agent","DVProbe/0.1",0);
     NSMutableString *httpHeaders=[NSMutableString string];
     for (NSString *key in headers) {
@@ -159,11 +159,21 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
     result=avformat_find_stream_info(_input,NULL);
     if ([self isStopped]) return;
     if (result<0) { [self fail:@"无法读取流信息" code:result];return; }
-    _videoIndex=-1;
+    _videoIndex=-1;int fallback=-1,best=-1;
     for (unsigned i=0;i<_input->nb_streams;i++) {
-        if (_input->streams[i]->codecpar->codec_type==AVMEDIA_TYPE_VIDEO &&
-            !(_input->streams[i]->disposition & AV_DISPOSITION_ATTACHED_PIC)) { _videoIndex=(int)i;break; }
+        AVStream *candidate=_input->streams[i];
+        if (candidate->codecpar->codec_type!=AVMEDIA_TYPE_VIDEO || (candidate->disposition & AV_DISPOSITION_ATTACHED_PIC)) continue;
+        if (fallback<0) fallback=(int)i;
+        if (candidate->codecpar->codec_id!=AV_CODEC_ID_HEVC) continue;
+        const AVPacketSideData *dv=av_packet_side_data_get(candidate->codecpar->coded_side_data,candidate->codecpar->nb_coded_side_data,AV_PKT_DATA_DOVI_CONF);
+        int score=(candidate->disposition & AV_DISPOSITION_DEFAULT) ? 1 : 0;
+        if (dv && dv->size>=sizeof(AVDOVIDecoderConfigurationRecord)) {
+            const AVDOVIDecoderConfigurationRecord *d=(const void *)dv->data;
+            if (d->dv_profile==5 || d->dv_profile==7 || (d->dv_profile==8 && d->dv_bl_signal_compatibility_id==1)) score+=2;
+        }
+        if (score>best) {best=score;_videoIndex=(int)i;}
     }
+    if (_videoIndex<0) _videoIndex=fallback;
     if (_videoIndex<0) { [self fail:@"未找到视频流" code:-1];return; }
     AVStream *stream=_input->streams[_videoIndex];
     AVCodecParameters *par=stream->codecpar;
@@ -194,9 +204,11 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
     av_packet_free(&packet);
     if (![self isStopped] && !_failed && !atomic_load(&_decodeError)) {
         OSStatus finish=VTDecompressionSessionFinishDelayedFrames(_decoder);
-        VTDecompressionSessionWaitForAsynchronousFrames(_decoder);
-        if (finish) [self fail:@"清空解码队列失败" code:finish];
-        else if ([self drainKeeping:0]) {
+        OSStatus wait=VTDecompressionSessionWaitForAsynchronousFrames(_decoder);
+        OSStatus callbackError=atomic_load(&_decodeError);
+        if (finish || wait || callbackError) [self fail:@"清空解码队列失败" code:finish ? finish : (wait ? wait : callbackError)];
+        else if (!_decoded) [self fail:@"解码结束但没有输出任何视频帧" code:-1];
+        else if ([self drainKeeping:0] && [self waitForPresentationEnd]) {
             if (result==AVERROR_EOF) [self report:@"已到文件末尾；仅视频，本轮无音频" force:YES];
             else if (result<0) [self fail:@"原文件读取中断，请返回重选" code:result];
         }
@@ -330,14 +342,30 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
         usleep(10000);
     }
     if ([self isStopped]) return NO;
+    if (renderer.status==AVQueuedSampleBufferRenderingStatusFailed) { [self fail:@"系统显示层拒绝画面" code:(int)renderer.error.code];return NO; }
     CMVideoFormatDescriptionRef format=NULL;CMSampleBufferRef sample=NULL;
     OSStatus status=CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault,frame.pixel,&format);
     CMSampleTimingInfo timing={CMTIME_IS_NUMERIC(frame.duration) ? frame.duration : _fallbackDuration,pts,kCMTimeInvalid};
     if (!status) status=CMSampleBufferCreateReadyWithImageBuffer(kCFAllocatorDefault,frame.pixel,format,&timing,&sample);
-    if (!status) { [renderer enqueueSampleBuffer:sample];_displayed++; }
+    if (!status) {
+        [renderer enqueueSampleBuffer:sample];_displayed++;
+        _presentationEnd=CMTimeAdd(pts,timing.duration);
+    }
     if (sample) CFRelease(sample);
     if (format) CFRelease(format);
     if (status) { [self fail:@"无法封装系统像素缓冲送显" code:status];return NO; }
     [self report:@"播放中（本轮仅视频，无音频）" force:NO];return YES;
+}
+- (BOOL)waitForPresentationEnd {
+    AVSampleBufferVideoRenderer *renderer=_layer.sampleBufferRenderer;
+    CMTime end=CMTimeAdd(_presentationEnd,CMTimeMake(1,10));
+    while (![self isStopped]) {
+        if (renderer.status==AVQueuedSampleBufferRenderingStatusFailed) {
+            [self fail:@"系统显示层在收尾时拒绝画面" code:(int)renderer.error.code];return NO;
+        }
+        if (CMTimeCompare(CMTimebaseGetTime(_clock),end)>=0) return YES;
+        usleep(10000);
+    }
+    return NO;
 }
 @end

@@ -1,5 +1,5 @@
 from pathlib import Path
-import json, subprocess, time
+import json, re, subprocess, time
 
 root=Path(__file__).resolve().parent.parent
 def run(*args):
@@ -14,11 +14,16 @@ run('bootstatus',device['udid'],'-b')
 app=root/'Build/Simulator/Build/Products/Debug-iphonesimulator/DVProbe.app'
 run('install',device['udid'],str(app))
 launch=run('launch',device['udid'],'org.fengh7097.DVProbe')
+match=re.search(r': (\d+)$',launch)
+assert match,'Launch did not return a process ID'
+pid=int(match.group(1))
 time.sleep(4)
 processes=run('spawn',device['udid'],'launchctl','list')
-assert 'org.fengh7097.DVProbe' in processes,'App exited before smoke check'
+alive=any(len(parts)==3 and parts[0]==str(pid) and 'org.fengh7097.DVProbe' in parts[2]
+          for line in processes.splitlines() if (parts:=line.split(None,2)))
+assert alive,'Launched app process exited before smoke check'
 run('io',device['udid'],'screenshot',str(root/'Artifacts/simulator-smoke.png'))
-result={'simulator':device['name'],'launch':launch,'alive_after_seconds':4,
+result={'simulator':device['name'],'launch':launch,'pid':pid,'alive_after_seconds':4,
         'checks':'安装、启动、进程存活；不登录账号、不冒充真机硬解或杜比验证'}
 (root/'Artifacts/simulator-smoke.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
 print(json.dumps(result,ensure_ascii=False,indent=2))

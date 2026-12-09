@@ -16,7 +16,11 @@ public actor GuangyaClient {
     private var session: TokenGrant?
     private var loaded = false
     private var revision = 0
-    private var refreshTask: Task<TokenGrant, Error>?
+    private struct RefreshFlight {
+        let id: UUID
+        let task: Task<TokenGrant, Error>
+    }
+    private var refreshFlight: RefreshFlight?
 
     public init(deviceID: String, storage: any SessionStorage, transport: any HTTPTransport) {
         self.deviceID=deviceID; self.storage=storage; self.transport=transport
@@ -35,15 +39,18 @@ public actor GuangyaClient {
         var interval=authorization.interval
         while Date() < authorization.expiresAt {
             try Task.checkCancellation()
-            try await Task.sleep(nanoseconds:UInt64(min(interval,60)*1_000_000_000))
+            let remaining=authorization.expiresAt.timeIntervalSinceNow
+            guard remaining>0 else { break }
+            try await Task.sleep(nanoseconds:UInt64(min(interval,remaining)*1_000_000_000))
             try Task.checkCancellation()
+            guard Date()<authorization.expiresAt else { break }
             let body=["client_id":Self.clientID,"grant_type":"urn:ietf:params:oauth:grant-type:device_code","device_code":authorization.deviceCode]
             let (data,status)=try await transport.send(request(host:"account.guangyapan.com",path:"/v1/auth/token",body:body,authAPI:true))
             let json=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any]
             if let error=json?["error"] as? String {
                 switch error {
                 case "authorization_pending": continue
-                case "slow_down": interval=min(interval+5,60); continue
+                case "slow_down": interval+=5; continue
                 case "expired_token": throw ProbeError.invalid("二维码已过期，请重新登录")
                 case "access_denied": throw ProbeError.invalid("光鸭授权已取消")
                 default: throw ProbeError.invalid("光鸭授权失败（HTTP \(status)）")
@@ -54,7 +61,7 @@ public actor GuangyaClient {
             try Task.checkCancellation()
             try storage.save(grant)
             revision+=1; loaded=true; session=grant
-            refreshTask?.cancel();refreshTask=nil
+            refreshFlight?.task.cancel();refreshFlight=nil
             return
         }
         throw ProbeError.invalid("二维码已过期，请重新登录")
@@ -94,30 +101,37 @@ public actor GuangyaClient {
         throw ProbeError.invalid("光鸭请求失败")
     }
     private func refresh(replacing old:TokenGrant) async throws -> TokenGrant {
-        if let current=session, current.accessToken != old.accessToken { return current }
+        if let current=session, current != old { return current }
         let generation=revision
-        let task: Task<TokenGrant,Error>
-        if let existing=refreshTask { task=existing }
+        let flight: RefreshFlight
+        if let existing=refreshFlight { flight=existing }
         else {
             let req=try request(host:"account.guangyapan.com",path:"/v1/auth/token",
                 body:["client_id":Self.clientID,"grant_type":"refresh_token","refresh_token":old.refreshToken],authAPI:true,refresh:true)
             let transport=self.transport
-            task=Task {
+            let task=Task {
                 let (data,status)=try await transport.send(req)
                 guard (200..<300).contains(status) else { throw ProbeError.invalid("光鸭续期失败（HTTP \(status)），请重新登录") }
                 return try TokenGrant.parse(data,previous:old)
             }
-            refreshTask=task
+            flight=RefreshFlight(id:UUID(),task:task)
+            refreshFlight=flight
         }
         do {
-            let updated=try await task.value
+            let updated=try await flight.task.value
             guard revision==generation else {
                 if let current=session { return current }
                 throw ProbeError.invalid("会话已变更，请重新登录")
             }
-            try storage.save(updated);session=updated;refreshTask=nil
+            // Only the current flight may commit/clear. Late waiters must not
+            // overwrite a rotated token or clear a newer refresh operation.
+            guard refreshFlight?.id==flight.id else {
+                guard let current=session else { throw ProbeError.invalid("会话已失效，请重新登录") }
+                return current
+            }
+            try storage.save(updated);session=updated;refreshFlight=nil
             return updated
-        } catch { if revision==generation {refreshTask=nil};throw error }
+        } catch { if refreshFlight?.id==flight.id {refreshFlight=nil};throw error }
     }
 
     private func request(host:String,path:String,body:[String:Any],token:String?=nil,authAPI:Bool=false,refresh:Bool=false) throws -> URLRequest {

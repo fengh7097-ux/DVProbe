@@ -22,8 +22,8 @@ targets:
       - Sources/DVProbeApp
       - Sources/Native
       - Sources/DOVICore
-    resources:
-      - Resources
+      - path: Resources
+        buildPhase: resources
     info:
       path: Build/Generated/Info.plist
       properties:

@@ -46,7 +46,7 @@ import DVProbeCore
                 authorization=nil;folders=[Folder(id:"",name:"光鸭")]
                 status="登录成功，会话已保存到本机 Keychain";await load(reset:true)
             } catch is CancellationError { }
-            catch { status=error.localizedDescription }
+            catch { loginTask=nil;authorization=nil;loginVisible=false;status=error.localizedDescription }
         }
     }
     func cancelLogin() { loginTask?.cancel();loginTask=nil;authorization=nil }

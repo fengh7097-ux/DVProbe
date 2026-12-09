@@ -44,7 +44,18 @@ public struct DrivePage: Sendable {
         }
         if payload.isEmpty { return DrivePage(files:[],hasMore:false) }
         guard let raw = payload["list"] as? [[String:Any]] else { throw ProbeError.invalid("光鸭目录列表无效") }
-        if let actual = numberValue(payload["page"]), Int(actual) != page { throw ProbeError.invalid("目录页码不匹配") }
+        if let raw=payload["page"] {
+            guard let actual=numberValue(raw), let integer=Int(exactly:actual), integer==page else {
+                throw ProbeError.invalid("目录页码无效或不匹配")
+            }
+        }
+        var actualPageSize=pageSize
+        if let raw=payload["pageSize"] {
+            guard let value=numberValue(raw), let size=Int(exactly:value), size>0, size<=1000000 else {
+                throw ProbeError.invalid("目录每页条数无效")
+            }
+            actualPageSize=size
+        }
         let rows = try raw.map { row -> DriveFile in
             guard let id = row["fileId"] as? String, !id.isEmpty,
                   let name = row["fileName"] as? String, !name.isEmpty,
@@ -57,9 +68,10 @@ public struct DrivePage: Sendable {
         }
         let more: Bool
         if let flag = payload["hasMore"] as? Bool { more = flag }
-        else if let total = numberValue(payload["total"]), total >= 0 {
-            more = Double(page * pageSize + rows.count) < total
-        } else { more = rows.count == pageSize }
+        else if let raw=payload["total"] {
+            guard let total=numberValue(raw),total.isFinite,total>=0 else { throw ProbeError.invalid("目录总数无效") }
+            more = Double(page)*Double(actualPageSize)+Double(rows.count) < total
+        } else { more = rows.count == actualPageSize }
         return DrivePage(files:rows,hasMore:more)
     }
 }
