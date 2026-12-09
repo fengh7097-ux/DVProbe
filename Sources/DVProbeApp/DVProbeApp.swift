@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 import CoreImage.CIFilterBuiltins
 import AVFoundation
@@ -41,7 +42,7 @@ import DVProbeCore
                 let auth=try await client.beginLogin()
                 try Task.checkCancellation();authorization=auth;status="请在官方页面扫码完成授权"
                 try await client.waitForLogin(auth)
-                try Task.checkCancellation();loggedIn=true;loginVisible=false
+                try Task.checkCancellation();loginTask=nil;loggedIn=true;loginVisible=false
                 authorization=nil;folders=[Folder(id:"",name:"光鸭")]
                 status="登录成功，会话已保存到本机 Keychain";await load(reset:true)
             } catch is CancellationError { }

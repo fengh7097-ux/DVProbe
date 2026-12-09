@@ -61,6 +61,7 @@ for sdk in iphoneos iphonesimulator; do
   if [[ ! -f "$prefix/lib/libdovi.a" ]]; then
     IPHONEOS_DEPLOYMENT_TARGET=17.0 RUSTFLAGS='-C panic=abort' cargo +stable build \
       --manifest-path "$ROOT/Build/deps/dovi/dolby_vision/Cargo.toml" \
+      --target-dir "$ROOT/Build/deps/dovi/target" \
       --target "$rust_target" --release --features capi --lib
     cp "$ROOT/Build/deps/dovi/target/$rust_target/release/libdolby_vision.a" "$prefix/lib/libdovi.a"
   fi
@@ -68,3 +69,4 @@ for sdk in iphoneos iphonesimulator; do
   cp Build/deps/dovi/LICENSE "$prefix/licenses/libdovi-MIT.txt"
   printf 'FFmpeg=%s\nlibdovi=%s\nsdk=%s\n' "$FFMPEG_SHA" "$DOVI_SHA" "$sdk" > "$prefix/versions.txt"
 done
+bash Scripts/verify-deps.sh

@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash
 jobs:
   bitstream-tests:
     runs-on: ubuntu-24.04
@@ -28,10 +31,12 @@ jobs:
         id: deps
         with:
           path: Vendor
-          key: ios17-arm64-ffmpeg-ebbe65a-libdovi-41dae64-v1
+          key: ios17-arm64-ffmpeg-ebbe65a-libdovi-41dae64-v2
       - name: Build pinned FFmpeg and libdovi for device and simulator
         if: steps.deps.outputs.cache-hit != 'true'
         run: bash Scripts/build-deps.sh 2>&1 | tee dependency-build.log
+      - name: Reject incomplete dependency builds and caches
+        run: bash Scripts/verify-deps.sh
       - uses: actions/upload-artifact@v4
         with:
           name: native-dependencies
