@@ -26,6 +26,8 @@ public actor GuangyaClient {
         self.deviceID=deviceID; self.storage=storage; self.transport=transport
     }
     public func hasSession() throws -> Bool { try load(); return session != nil }
+    // Regression-test seam; foreground coordination is not implemented yet.
+    public func setLoginForeground(_ active:Bool) {}
 
     public func beginLogin() async throws -> DeviceAuthorization {
         let body: [String:Any] = ["client_id":Self.clientID,"scope":"user",
