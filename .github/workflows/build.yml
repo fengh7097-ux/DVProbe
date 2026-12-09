@@ -16,6 +16,8 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror -I Sources/DOVICore/include Tests/BitstreamTests.c Sources/DOVICore/DVBitstream.c -o /tmp/bitstream-tests
           /tmp/bitstream-tests
+          cc -std=c11 -Wall -Wextra -Werror -I Sources/DOVICore/include Tests/ProbePolicyTests.c Sources/DOVICore/DVProbePolicy.c -o /tmp/probe-policy-tests
+          /tmp/probe-policy-tests
   protocol-tests:
     runs-on: ubuntu-24.04
     steps:

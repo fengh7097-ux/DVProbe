@@ -196,15 +196,33 @@ final class VideoSurface:UIView {
 }
 struct NativeVideo:UIViewRepresentable {
     let ticket:DownloadTicket
+    let metadataEnabled:Bool
+    let probeGeneration:Int
+    let resumeGeneration:Int
     let onDiagnostics:(String)->Void
-    final class Coordinator {var player:DVNativePlayer?}
+    final class Coordinator {
+        var player:DVNativePlayer?
+        var probeGeneration=0
+        var resumeGeneration=0
+    }
     func makeCoordinator()->Coordinator {Coordinator()}
     func makeUIView(context:Context)->VideoSurface {
         let view=VideoSurface();view.backgroundColor = .black
         let player=DVNativePlayer(layer:view.layer as! AVSampleBufferDisplayLayer,diagnostics:onDiagnostics)
-        context.coordinator.player=player;player.play(url:ticket.url,headers:ticket.headers);return view
+        context.coordinator.player=player
+        player.setMetadataPropagation(enabled:metadataEnabled)
+        player.play(url:ticket.url,headers:ticket.headers);return view
     }
-    func updateUIView(_ view:VideoSurface,context:Context) {}
+    func updateUIView(_ view:VideoSurface,context:Context) {
+        guard let player=context.coordinator.player else{return}
+        player.setMetadataPropagation(enabled:metadataEnabled)
+        if context.coordinator.probeGeneration != probeGeneration {
+            context.coordinator.probeGeneration=probeGeneration;player.requestSameFrameProbe()
+        }
+        if context.coordinator.resumeGeneration != resumeGeneration {
+            context.coordinator.resumeGeneration=resumeGeneration;player.resumePlayback()
+        }
+    }
     static func dismantleUIView(_ view:VideoSurface,coordinator:Coordinator) {
         coordinator.player?.stop();coordinator.player=nil
     }
@@ -213,15 +231,26 @@ struct PlaybackView:View {
     let item:PlaybackItem
     @Environment(\.dismiss) private var dismiss
     @State private var diagnostics="准备 FFmpeg → VideoToolbox → 系统显示层…"
+    @State private var metadataEnabled=true
+    @State private var probeGeneration=0
+    @State private var resumeGeneration=0
     var body:some View {
         VStack(spacing:4) {
             HStack {
                 Button("停止并返回"){dismiss()}
                 Text(item.name).lineLimit(1).font(.footnote)
             }.padding(.horizontal)
-            NativeVideo(ticket:item.ticket,onDiagnostics:{diagnostics=$0}).frame(maxWidth:.infinity,maxHeight:.infinity)
+            NativeVideo(ticket:item.ticket,metadataEnabled:metadataEnabled,probeGeneration:probeGeneration,
+                        resumeGeneration:resumeGeneration,onDiagnostics:{diagnostics=$0})
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+            Toggle("逐帧 DV 元数据传播（请求）",isOn:$metadataEnabled).font(.footnote).padding(.horizontal)
+            HStack {
+                Button("同帧 A/B 探针"){probeGeneration += 1}
+                Button("继续播放"){resumeGeneration += 1}
+                Button("复制探针报告"){UIPasteboard.general.string=diagnostics}
+            }.font(.footnote)
             ScrollView {Text(diagnostics).font(.system(size:11,design:.monospaced)).frame(maxWidth:.infinity,alignment:.leading).padding(6)}
-                .frame(maxHeight:210)
+                .frame(maxHeight:250)
         }.onAppear {UIApplication.shared.isIdleTimerDisabled=true}
          .onDisappear {UIApplication.shared.isIdleTimerDisabled=false}
     }
