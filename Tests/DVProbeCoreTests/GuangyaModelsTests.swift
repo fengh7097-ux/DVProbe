@@ -29,4 +29,11 @@ final class GuangyaModelsTests: XCTestCase {
         XCTAssertThrowsError(try DownloadTicket.parse(Data(#"{"data":{"signedURL":"http://storage.example/x"}}"#.utf8)))
         XCTAssertThrowsError(try DownloadTicket.parse(Data(#"{"data":{"signedURL":"https://name:password@storage.example/x"}}"#.utf8)))
     }
+    func testRejectsFractionalServerPageRatherThanTruncatingIt() {
+        XCTAssertThrowsError(try DrivePage.parse(Data(#"{"data":{"page":1.5,"list":[]}}"#.utf8),page:1,pageSize:100))
+    }
+    func testPaginationUsesServerPageSizeWhenItCapsTheRequest() throws {
+        let page=try DrivePage.parse(Data(#"{"data":{"page":1,"pageSize":2,"total":5,"list":[{"fileId":"3","fileName":"c","resType":1},{"fileId":"4","fileName":"d","resType":1}]}}"#.utf8),page:1,pageSize:100)
+        XCTAssertTrue(page.hasMore,"服务端限制每页条数时，最后一页仍应可达")
+    }
 }
