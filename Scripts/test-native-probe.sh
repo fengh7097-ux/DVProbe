@@ -26,3 +26,11 @@ if git cat-file -e "$baseline:Sources/Native/DVProbeSupport.m" 2>/dev/null; then
 fi
 compile_probe Sources/Native/DVProbeSupport.m Build/native-probe-tests
 Build/native-probe-tests | tee Artifacts/native-probe-tests.txt
+xcrun --sdk macosx clang -fobjc-arc -I Sources/Native -I Sources/DOVICore/include \
+    Tests/P5ConfigurationTests.m Sources/Native/DVP5Configuration.m Sources/DOVICore/DVBitstream.c \
+    -framework Foundation -framework CoreMedia -o Build/p5-configuration-tests
+Build/p5-configuration-tests | tee Artifacts/p5-configuration-tests.txt
+xcrun --sdk macosx clang -fobjc-arc -Wno-deprecated-declarations -I Sources/Native \
+    Tests/WrongRPUProbeTests.m Sources/Native/DVWrongRPUProbe.m -framework Foundation \
+    -framework CoreMedia -framework CoreVideo -framework IOSurface -o Build/wrong-rpu-tests
+Build/wrong-rpu-tests | tee Artifacts/wrong-rpu-tests.txt

@@ -4,7 +4,7 @@ DVFrameTransition dv_frame_transition(uint64_t frame_epoch,uint64_t setting_epoc
     return clock_started ? DV_FRAME_KEEP : DV_FRAME_RESTART_CLOCK;
 }
 DVDecoderCandidate dv_decoder_candidate(unsigned profile,unsigned index) {
-    if (profile==5) return (DVDecoderCandidate){index<2,false,index==0,true};
+    if (profile==5) return (DVDecoderCandidate){index==0,false,true,true};
     return (DVDecoderCandidate){index==0,true,true,false};
 }
 bool dv_propagation_matches(DVPropagationState state) {

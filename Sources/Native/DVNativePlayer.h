@@ -1,5 +1,9 @@
 #import <AVFoundation/AVFoundation.h>
 NS_ASSUME_NONNULL_BEGIN
+typedef NS_ENUM(NSInteger, DVWrongRPUAction) {
+    DVWrongRPUActionMarkDark, DVWrongRPUActionFreezeBright, DVWrongRPUActionOriginal,
+    DVWrongRPUActionWrongDark, DVWrongRPUActionRemove
+};
 @interface DVNativePlayer : NSObject
 - (instancetype)initWithLayer:(AVSampleBufferDisplayLayer *)layer
                   diagnostics:(void (^)(NSString *))diagnostics NS_SWIFT_NAME(init(layer:diagnostics:));
@@ -7,6 +11,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)stop;
 - (void)setMetadataPropagationEnabled:(BOOL)enabled NS_SWIFT_NAME(setMetadataPropagation(enabled:));
 - (void)requestSameFrameProbe;
+- (void)requestWrongRPUAction:(DVWrongRPUAction)action NS_SWIFT_NAME(requestRPUAction(_:));
 - (void)resumePlayback;
 @end
 NS_ASSUME_NONNULL_END

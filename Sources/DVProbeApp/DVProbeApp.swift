@@ -199,12 +199,15 @@ struct NativeVideo:UIViewRepresentable {
     let metadataEnabled:Bool
     let probeGeneration:Int
     let resumeGeneration:Int
+    let rpuGeneration:Int
+    let rpuAction:DVWrongRPUAction
     let onDiagnostics:(String)->Void
     final class Coordinator {
         var player:DVNativePlayer?
         var metadataEnabled=true
         var probeGeneration=0
         var resumeGeneration=0
+        var rpuGeneration=0
     }
     func makeCoordinator()->Coordinator {Coordinator()}
     func makeUIView(context:Context)->VideoSurface {
@@ -226,6 +229,10 @@ struct NativeVideo:UIViewRepresentable {
         if context.coordinator.resumeGeneration != resumeGeneration {
             context.coordinator.resumeGeneration=resumeGeneration;player.resumePlayback()
         }
+        if context.coordinator.rpuGeneration != rpuGeneration {
+            context.coordinator.rpuGeneration=rpuGeneration
+            player.requestRPUAction(rpuAction)
+        }
     }
     static func dismantleUIView(_ view:VideoSurface,coordinator:Coordinator) {
         coordinator.player?.stop();coordinator.player=nil
@@ -238,6 +245,12 @@ struct PlaybackView:View {
     @State private var metadataEnabled=true
     @State private var probeGeneration=0
     @State private var resumeGeneration=0
+    @State private var rpuGeneration=0
+    @State private var rpuAction:DVWrongRPUAction = .markDark
+    private func requestRPU(_ action:DVWrongRPUAction) {
+        rpuAction=action
+        rpuGeneration += 1
+    }
     var body:some View {
         VStack(spacing:4) {
             HStack {
@@ -245,13 +258,21 @@ struct PlaybackView:View {
                 Text(item.name).lineLimit(1).font(.footnote)
             }.padding(.horizontal)
             NativeVideo(ticket:item.ticket,metadataEnabled:metadataEnabled,probeGeneration:probeGeneration,
-                        resumeGeneration:resumeGeneration,onDiagnostics:{diagnostics=$0})
+                        resumeGeneration:resumeGeneration,rpuGeneration:rpuGeneration,rpuAction:rpuAction,
+                        onDiagnostics:{diagnostics=$0})
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
             Toggle("逐帧 DV 元数据传播（请求）",isOn:$metadataEnabled).font(.footnote).padding(.horizontal)
             HStack {
                 Button("同帧 A/B 探针"){probeGeneration += 1}
                 Button("继续播放"){resumeGeneration += 1}
                 Button("复制探针报告"){UIPasteboard.general.string=diagnostics}
+            }.font(.footnote)
+            HStack {
+                Button("记暗场"){requestRPU(.markDark)}
+                Button("定格亮场"){requestRPU(.freezeBright)}
+                Button("原 RPU"){requestRPU(.original)}
+                Button("错 RPU"){requestRPU(.wrongDark)}
+                Button("无 RPU"){requestRPU(.remove)}
             }.font(.footnote)
             ScrollView {Text(diagnostics).font(.system(size:11,design:.monospaced)).frame(maxWidth:.infinity,alignment:.leading).padding(6)}
                 .frame(maxHeight:250)

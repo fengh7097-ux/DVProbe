@@ -5,7 +5,7 @@
 int main(void) {
     DVDecoderCandidate a=dv_decoder_candidate(5,0), b=dv_decoder_candidate(5,1);
     CHECK(a.valid && !a.require_hardware && a.request_x420 && a.require_hardware_readback);
-    CHECK(b.valid && !b.require_hardware && !b.request_x420 && b.require_hardware_readback);
+    CHECK(!b.valid); /* Round 4: one new VLC-style manual session, then another API if rejected. */
     CHECK(!dv_decoder_candidate(5,2).valid);
     unsigned profiles[]={0,7,8};
     for (unsigned i=0;i<3;i++) {
@@ -38,6 +38,6 @@ int main(void) {
     CHECK(dv_frame_transition(3,4,true)==DV_FRAME_DISCARD);
     CHECK(dv_frame_transition(3,4,false)==DV_FRAME_DISCARD);
     CHECK(dv_frame_transition(3,3,false)==DV_FRAME_RESTART_CLOCK); /* A/B resume keeps the held frame */
-    puts("Probe policy: P5 isolation, bounded candidates, honest property and conversion evidence passed");
+    puts("Probe policy: single P5 attempt, unchanged P8/P7 policy and propagation evidence passed");
     return 0;
 }

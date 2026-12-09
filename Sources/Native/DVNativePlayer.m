@@ -2,6 +2,8 @@
 #import "DoviAPI.h"
 #import "DVBitstream.h"
 #import "DVProbeSupport.h"
+#import "DVP5Configuration.h"
+#import "DVWrongRPUProbe.h"
 #import <VideoToolbox/VideoToolbox.h>
 #import <UIKit/UIKit.h>
 #include <stdatomic.h>
@@ -18,6 +20,13 @@ typedef struct { uint64_t converted,verified,failures; const char *failureStage;
     atomic_bool _stopped,_finished;
     atomic_int _decodeError;
     AVFormatContext *_input;
+    AVPacket *_headPackets[16];
+    NSUInteger _headCount, _headNext;
+    BOOL _layerDecodesP5;
+    uint64_t _compressedSubmitted;
+    CFTimeInterval _lastMetricsRequest;
+    atomic_bool _metricsPending;
+    NSString *_p5FormatLog;
     VTDecompressionSessionRef _decoder;
     CMVideoFormatDescriptionRef _compressed;
     CMTimebaseRef _clock;
@@ -39,6 +48,10 @@ typedef struct { uint64_t converted,verified,failures; const char *failureStage;
     DVProbeCache *_probeCache;
     DVABResult *_probeResult;
     DVProbeFrame *_lastFrame;
+    DVWrongRPUProbe *_wrongProbe;
+    DVWrongRPUResult *_wrongResult;
+    NSMutableArray<NSNumber *> *_wrongActions;
+    NSString *_wrongLog;
     NSDictionary *_decoderSpecification,*_decoderAttributes;
     NSString *_creationLog,*_lastRawStatus,*_diagnosticBase,*_lastState,*_controlNotice;
     atomic_bool _requestedMetadata,_metadataDirty,_probeRequested,_resumeRequested;
@@ -46,10 +59,13 @@ typedef struct { uint64_t converted,verified,failures; const char *failureStage;
     CGFloat _edrBefore,_edrCurrent;
     CFTimeInterval _lastReport;
 }
+@property(atomic,copy) NSString *rendererMetrics;
 - (void)receivePixel:(CVPixelBufferRef)pixel pts:(CMTime)pts duration:(CMTime)duration;
 - (BOOL)isStopped;
 - (void)decoderFailed:(OSStatus)status;
 - (void)serviceControls;
+- (void)failRenderer:(NSError *)error stage:(NSString *)stage;
+- (BOOL)restoreWrongSurface;
 @end
 
 static int interrupt_read(void *context) {
@@ -102,7 +118,9 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
 - (instancetype)initWithLayer:(AVSampleBufferDisplayLayer *)layer diagnostics:(void (^)(NSString *))diagnostics {
     if ((self=[super init])) {
         _layer=layer;_diagnostics=[diagnostics copy];_frames=[NSMutableArray array];
+        _wrongProbe=[DVWrongRPUProbe new];_wrongActions=[NSMutableArray array];
         atomic_init(&_stopped,false);atomic_init(&_finished,false);atomic_init(&_decodeError,0);
+        atomic_init(&_metricsPending,false);
         atomic_init(&_requestedMetadata,true);atomic_init(&_metadataDirty,false);
         atomic_init(&_probeRequested,false);atomic_init(&_resumeRequested,false);
         _propagation.actual=-1;_hardwareActual=-1;_probeCache=[DVProbeCache new];
@@ -139,12 +157,14 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
             @try { [self runURL:url headers:headers]; }
             @catch (NSException *exception) { [self report:@"播放管线异常，已停止（未记录地址或凭据）" force:YES]; }
             @finally {
+                if (self->_wrongResult) [self restoreWrongSurface];
                 if (self->_decoder) {
                     VTDecompressionSessionWaitForAsynchronousFrames(self->_decoder);
                     VTDecompressionSessionInvalidate(self->_decoder);CFRelease(self->_decoder);self->_decoder=NULL;
                 }
                 if (self->_compressed) { CFRelease(self->_compressed);self->_compressed=NULL; }
                 if (self->_input) avformat_close_input(&self->_input);
+                for (NSUInteger i=0;i<self->_headCount;i++) av_packet_free(&self->_headPackets[i]);
                 @synchronized (self) { [self->_frames removeAllObjects]; }
                 self->_lastFrame=nil;self->_probeCache=nil;
                 self->_probeResult.onFrame=nil;self->_probeResult.offFrame=nil;
@@ -180,6 +200,10 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
     if (atomic_load(&_finished)) {[self noticeFinishedControls];return;}
     atomic_store(&_resumeRequested,true);
 }
+- (void)requestWrongRPUAction:(DVWrongRPUAction)action {
+    if (atomic_load(&_finished)) {[self noticeFinishedControls];return;}
+    @synchronized (_wrongActions) { [_wrongActions addObject:@(action)]; }
+}
 - (void)emitDiagnostics {
     /* Only this main-queue method reads UIKit/screen state. */
     UIView *view=[_layer.delegate isKindOfClass:UIView.class] ? (UIView *)_layer.delegate : nil;
@@ -188,6 +212,20 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
     if (_diagnosticBase && ![self isStopped]) _diagnostics([NSString stringWithFormat:@"%@\nEDR headroom：播放前 %.3f；当前 %.3f（实际屏幕；不是杜比消费回执）%@",_diagnosticBase,(double)_edrBefore,(double)_edrCurrent,_controlNotice ? [@"\n" stringByAppendingString:_controlNotice] : @""]);
 }
 
+- (NSString *)compressedMetricsAt:(CFTimeInterval)now {
+    if (@available(iOS 17.4,*)) {
+        if (now-_lastMetricsRequest>=1 && !atomic_exchange(&_metricsPending,true)) {
+            _lastMetricsRequest=now;
+            [_layer.sampleBufferRenderer loadVideoPerformanceMetricsWithCompletionHandler:^(AVVideoPerformanceMetrics *metrics) {
+                self.rendererMetrics=metrics ? [NSString stringWithFormat:@"总帧 %ld，丢帧 %ld，损坏帧 %ld",
+                    (long)metrics.totalNumberOfFrames,(long)metrics.numberOfDroppedFrames,(long)metrics.numberOfCorruptedFrames] : @"系统暂未提供统计";
+                atomic_store(&self->_metricsPending,false);
+            }];
+        }
+        return self.rendererMetrics ?: @"等待读回";
+    }
+    return @"当前系统版本没有此接口";
+}
 - (void)report:(NSString *)state force:(BOOL)force {
     CFTimeInterval now=CACurrentMediaTime();
     if (!force && now-_lastReport<0.5) return;
@@ -204,6 +242,9 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
         (unsigned long long)_outputRPU,(unsigned long long)_displayRPU,(unsigned long)_epoch,
         (unsigned long long)_epochDecoded,(unsigned long long)_epochRPU,_attachmentKeys,conversion,_lastRawStatus,state,
         _probeResult.report ?: @"可点击‘同帧 A/B 探针’，冻结同一 PTS，用传播开关比较；‘继续播放’恢复。"];
+    if (_p5FormatLog) text=[text stringByAppendingFormat:@"\n%@",_p5FormatLog];
+    if (_wrongLog) text=[text stringByAppendingFormat:@"\n换错 RPU 探针：%@",_wrongLog];
+    if (_layerDecodesP5) text=[text stringByAppendingFormat:@"\nP5 压缩送显入口：已提交 %llu 个 AU；renderer.status=%ld。系统呈现统计：%@。上方解码/附件/送显计数仅统计自建 VT 回调；本路内部硬解、逐帧解码与附件计数均不可观测。",(unsigned long long)_compressedSubmitted,(long)_layer.sampleBufferRenderer.status,[self compressedMetricsAt:now]];
     dispatch_async(dispatch_get_main_queue(),^{ self->_diagnosticBase=text;[self emitDiagnostics]; });
 }
 - (void)fail:(NSString *)message code:(int)code {
@@ -213,6 +254,26 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
 - (void)failStatus:(OSStatus)status stage:(NSString *)stage {
     _failed=YES;_lastRawStatus=[NSString stringWithFormat:@"%@ OSStatus=%@",stage,DVStatus(status)];
     [self report:_lastRawStatus force:YES];
+}
+- (void)failRenderer:(NSError *)error stage:(NSString *)stage {
+    NSMutableArray *chain=[NSMutableArray array];
+    for (NSUInteger i=0;i<5 && error;i++) {
+        [chain addObject:[NSString stringWithFormat:@"%@ code=%ld%@",error.domain,(long)error.code,
+                          [error.domain isEqualToString:NSOSStatusErrorDomain] ? [@" OSStatus=" stringByAppendingString:DVStatus((OSStatus)error.code)] : @""]];
+        error=error.userInfo[NSUnderlyingErrorKey];
+    }
+    _failed=YES;
+    _lastRawStatus=[NSString stringWithFormat:@"%@：%@；无独立应用码",stage,chain.count ? [chain componentsJoinedByString:@" → "] : @"系统未给 NSError"];
+    [self report:_lastRawStatus force:YES];
+}
+- (int)nextPacket:(AVPacket *)packet {
+    if (_headNext<_headCount) {
+        AVPacket **saved=&_headPackets[_headNext++];
+        av_packet_move_ref(packet,*saved);
+        av_packet_free(saved);
+        return 0;
+    }
+    return av_read_frame(_input,packet);
 }
 
 - (void)runURL:(NSURL *)url headers:(NSDictionary<NSString *,NSString *> *)headers {
@@ -271,7 +332,7 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
     AVPacket *packet=av_packet_alloc();
     if (!packet) { [self fail:@"无法分配压缩包" code:-1];return; }
     int64_t synthetic=0;
-    while (![self isStopped] && (result=av_read_frame(_input,packet))>=0) {
+    while (![self isStopped] && (result=[self nextPacket:packet])>=0) {
         @autoreleasepool {
             if (packet->stream_index==_videoIndex && packet->size>0) {
                 int64_t stamp=packet->pts!=AV_NOPTS_VALUE ? packet->pts : packet->dts;
@@ -286,6 +347,14 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
         }
     }
     av_packet_free(&packet);
+    if (_layerDecodesP5) {
+        if (![self isStopped] && !_failed) {
+            if (result!=AVERROR_EOF) [self fail:@"P5 原文件读取中断" code:result];
+            else if (!_compressedSubmitted) [self fail:@"没有可供显示层起播的 HEVC 随机访问样本" code:-1];
+            else if ([self waitForPresentationEnd]) [self report:@"压缩样本提交至片尾；实际显示状态见 renderer" force:YES];
+        }
+        return;
+    }
     if (![self isStopped] && !_failed && !atomic_load(&_decodeError)) {
         OSStatus finish=VTDecompressionSessionFinishDelayedFrames(_decoder);
         OSStatus wait=VTDecompressionSessionWaitForAsynchronousFrames(_decoder);
@@ -297,6 +366,39 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
             else if (result<0) [self fail:@"原文件读取中断，请返回重选" code:result];
         }
     }
+}
+
+/* P5 only: bounded lookahead retains every selected AU, its timestamps and side data.
+   The normal read loop replays these packets without seeking the cloud object. */
+- (NSData *)prepareP5HVCC:(NSData *)original {
+    NSString *error=nil;
+    DVP5Configuration *config=[[DVP5Configuration alloc] initWithHVCC:original error:&error];
+    if (!config) {[self fail:error code:-1];return nil;}
+    uint64_t heldBytes=0;
+    for (NSUInteger reads=0;reads<512 && _headCount<16 && ![self isStopped];reads++) {
+        AVPacket *packet=av_packet_alloc();
+        if (!packet) {[self fail:@"分配 P5 预读包失败" code:AVERROR(ENOMEM)];return nil;}
+        int code=av_read_frame(_input,packet);
+        if (code<0) {
+            av_packet_free(&packet);
+            if (code!=AVERROR_EOF) {[self fail:@"读取 P5 首包失败" code:code];return nil;}
+            break;
+        }
+        if (packet->stream_index!=_videoIndex || packet->size<=0) {av_packet_free(&packet);continue;}
+        _headPackets[_headCount++]=packet;heldBytes+=(uint64_t)packet->size;
+        if (heldBytes>32*1024*1024) {[self fail:@"P5 参数集预读超过 32 MiB，已停止" code:-1];return nil;}
+        if (![config inspectSample:packet->data length:(size_t)packet->size error:&error]) {
+            _p5FormatLog=[_p5FormatLog stringByAppendingFormat:@"\n%@",config.summary];
+            [self fail:error code:-1];return nil;
+        }
+        if (config.complete) break;
+    }
+    _p5FormatLog=[_p5FormatLog stringByAppendingFormat:@"\nP5 参数集核对：%@",config.summary];
+    if ([self isStopped]) return nil;
+    NSData *record=config.canonicalHVCC;
+    if (!record) {[self fail:@"有界预读结束，无法提供完整 VPS、SPS、PPS 和实测包格式，未建会话" code:-1];return nil;}
+    _lengthSize=(int)config.inputLengthSize;
+    return record;
 }
 
 - (BOOL)configureDecoder:(AVCodecParameters *)par {
@@ -319,6 +421,7 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
         par->extradata_size<23 || !par->extradata || par->extradata[0]!=1) {
         [self fail:@"缺少有效 hvcC 或尺寸；本轮要求 MKV/MP4 内的完整 HEVC 配置" code:-1];return NO;
     }
+    if (_p5 && par->extradata_size>1024*1024) {[self fail:@"P5 hvcC 超过 1 MiB，未建会话" code:-1];return NO;}
     NSMutableData *hvcc=[NSMutableData dataWithBytes:par->extradata length:par->extradata_size];
     uint8_t *bytes=hvcc.mutableBytes;
     _lengthSize=(bytes[21]&3)+1;
@@ -338,10 +441,32 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
         extensions[(__bridge NSString *)kCMFormatDescriptionExtension_YCbCrMatrix]=(__bridge NSString *)kCVImageBufferYCbCrMatrix_ITU_R_2020;
     }
     CMVideoCodecType type=config.profile==5 ? kCMVideoCodecType_DolbyVisionHEVC : kCMVideoCodecType_HEVC;
+    if (_p5) {
+        CMVideoFormatDescriptionRef previous=NULL;
+        OSStatus previousStatus=CMVideoFormatDescriptionCreate(kCFAllocatorDefault,type,par->width,par->height,(__bridge CFDictionaryRef)extensions,&previous);
+        _p5FormatLog=[NSString stringWithFormat:@"P5 二轮原构造回读（仅格式描述） OSStatus=%@\n%@",DVStatus(previousStatus),DVDescribeFormat(previous)];
+        if (previous) CFRelease(previous);
+        NSData *canonical=[self prepareP5HVCC:[NSData dataWithBytes:par->extradata length:par->extradata_size]];
+        if (!canonical) return NO;
+        atoms[@"hvcC"]=canonical;
+        extensions[(__bridge NSString *)kCVImageBufferChromaLocationTopFieldKey]=(__bridge NSString *)kCVImageBufferChromaLocation_Left;
+        extensions[(__bridge NSString *)kCVImageBufferChromaLocationBottomFieldKey]=(__bridge NSString *)kCVImageBufferChromaLocation_Left;
+        AVRational sar=par->sample_aspect_ratio;
+        if (sar.num>0 && sar.den>0) extensions[(__bridge NSString *)kCVImageBufferPixelAspectRatioKey]=@{
+            (__bridge NSString *)kCVImageBufferPixelAspectRatioHorizontalSpacingKey:@(sar.num),
+            (__bridge NSString *)kCVImageBufferPixelAspectRatioVerticalSpacingKey:@(sar.den)};
+        if (par->color_range==AVCOL_RANGE_JPEG || par->color_range==AVCOL_RANGE_MPEG)
+            extensions[(__bridge NSString *)kCMFormatDescriptionExtension_FullRangeVideo]=@(par->color_range==AVCOL_RANGE_JPEG);
+        _p5FormatLog=[_p5FormatLog stringByAppendingFormat:@"\nFFmpeg 输入颜色 primaries/trc/matrix/range=%d/%d/%d/%d；样本提交固定 4 字节长度前缀。",par->color_primaries,par->color_trc,par->color_space,par->color_range];
+    }
     OSStatus status=CMVideoFormatDescriptionCreate(kCFAllocatorDefault,type,par->width,par->height,
         (__bridge CFDictionaryRef)extensions,&_compressed);
     _lastRawStatus=[NSString stringWithFormat:@"CMVideoFormatDescriptionCreate OSStatus=%@",DVStatus(status)];
     if (status) { [self failStatus:status stage:@"CMVideoFormatDescriptionCreate"];return NO; }
+    if (_p5) {
+        _p5FormatLog=[_p5FormatLog stringByAppendingFormat:@"\nP5 四轮实际送入系统的格式（CM Create=%@）\n%@",DVStatus(status),DVDescribeFormat(_compressed)];
+        [self report:@"P5 格式描述已实际回读；开始一次显式 VT 会话创建" force:YES];
+    }
     NSMutableArray *attempts=[NSMutableArray array];
     for (unsigned index=0;;index++) {
         DVDecoderCandidate candidate=dv_decoder_candidate(_profile,index);
@@ -349,13 +474,29 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
         NSDictionary *spec=candidate.require_hardware ? @{(__bridge NSString *)kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder:@YES} : nil;
         NSMutableDictionary *attributes=[@{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey:@{}} mutableCopy];
         if (candidate.request_x420) attributes[(__bridge NSString *)kCVPixelBufferPixelFormatTypeKey]=@(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange);
+        if (_p5) {
+            /* VLC iOS passes this same complete dictionary to CM and VT. */
+            spec=extensions;
+            [attributes removeObjectForKey:(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey];
+            attributes[(__bridge NSString *)kCVPixelBufferMetalCompatibilityKey]=@YES;
+            attributes[(__bridge NSString *)kCVPixelBufferOpenGLESCompatibilityKey]=@YES;
+            attributes[(__bridge NSString *)kCVPixelBufferWidthKey]=@(par->width);
+            attributes[(__bridge NSString *)kCVPixelBufferHeightKey]=@(par->height);
+            attributes[(__bridge NSString *)kCVPixelBufferBytesPerRowAlignmentKey]=@16;
+        }
         VTDecompressionOutputCallbackRecord callback={output_frame,(__bridge void *)self};
         status=VTDecompressionSessionCreate(kCFAllocatorDefault,_compressed,(__bridge CFDictionaryRef)spec,(__bridge CFDictionaryRef)attributes,&callback,&_decoder);
-        [attempts addObject:[NSString stringWithFormat:@"%u：spec=%@，像素=%@，Create OSStatus=%@",index+1,candidate.require_hardware ? @"RequireHW" : @"iOS 默认",candidate.request_x420 ? @"x420" : @"系统选择",DVStatus(status)]];
+        [attempts addObject:[NSString stringWithFormat:@"%u：spec=%@，像素=%@，Create OSStatus=%@",index+1,_p5 ? @"VLC iOS 完整格式字典" : @"RequireHW",candidate.request_x420 ? @"x420" : @"系统选择",DVStatus(status)]];
         _creationLog=[NSString stringWithFormat:@"HWSupport HEVC=%@ / dvh1=%@；%@",VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) ? @"true" : @"false",VTIsHardwareDecodeSupported(kCMVideoCodecType_DolbyVisionHEVC) ? @"true" : @"false",[attempts componentsJoinedByString:@"；"]];
         _lastRawStatus=[NSString stringWithFormat:@"VTDecompressionSessionCreate OSStatus=%@；HW支持 HEVC=%@ / dvh1=%@",DVStatus(status),VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) ? @"true" : @"false",VTIsHardwareDecodeSupported(kCMVideoCodecType_DolbyVisionHEVC) ? @"true" : @"false"];
         if (!status && _decoder) {_decoderSpecification=spec;_decoderAttributes=attributes;break;}
         if (_decoder) {VTDecompressionSessionInvalidate(_decoder);CFRelease(_decoder);_decoder=NULL;}
+        if (_p5) {
+            _layerDecodesP5=YES;
+            _hardware=@"压缩 HEVC/RPU → AVSampleBufferDisplayLayer 内部解码（硬解读回不可用）";
+            _creationLog=[_creationLog stringByAppendingString:@"；显式创建失败，改走一次压缩样本显示层入口"];
+            [self report:@"P5 备选已选，等待首个随机访问包及系统 renderer 状态。" force:YES];return YES;
+        }
     }
     if (!_decoder) { [self failStatus:status stage:@"VTDecompressionSessionCreate（有界候选均失败）"];return NO; }
     _propagation=DVSetPropagation(_decoder,atomic_load(&_requestedMetadata));
@@ -373,6 +514,11 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
     }
     _rpus+=output.rpu_count;_els+=output.dropped_el_count;
     if (!output.size) { dv_packet_free(&output);return YES; }
+    if (_layerDecodesP5) {
+        BOOL submitted=[self enqueueCompressedP5:&output packet:packet pts:pts duration:duration];
+        dv_packet_free(&output);
+        return submitted;
+    }
     [_probeCache append:[NSData dataWithBytes:output.data length:output.size] pts:pts duration:duration timestampSource:timestampSource keyframe:(packet->flags & AV_PKT_FLAG_KEY)!=0];
     CMBlockBufferRef block=NULL;CMSampleBufferRef sample=NULL;
     OSStatus status=CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault,NULL,output.size,kCFAllocatorDefault,NULL,0,output.size,0,&block);
@@ -396,6 +542,64 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
         }
     }
     [self report:@"播放中（本轮仅视频，无音频）" force:NO];return YES;
+}
+- (BOOL)enqueueCompressedP5:(const DVPacket *)accessUnit packet:(AVPacket *)packet pts:(CMTime)pts duration:(CMTime)duration {
+    BOOL sync=(packet->flags&AV_PKT_FLAG_KEY)!=0;
+    if (!sync) {
+        for (size_t pos=0;pos<accessUnit->size;) {
+            const uint8_t *p=accessUnit->data+pos;
+            uint32_t size=((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];
+            unsigned type=(p[4]>>1)&63;
+            if (type>=16 && type<=21) {sync=YES;break;}
+            pos+=size+4;
+        }
+    }
+    if (!_clockStarted && !sync) return YES;
+    CMTime dts=kCMTimeInvalid;
+    if (packet->dts!=AV_NOPTS_VALUE) dts=CMTimeMakeWithSeconds(packet->dts*av_q2d(_input->streams[_videoIndex]->time_base),1000000);
+    if (!_clockStarted) {
+        _origin=CMTIME_IS_NUMERIC(dts) ? CMTimeMinimum(pts,dts) : pts;
+        CMTimebaseSetTime(_clock,kCMTimeZero);
+        /* Set the clock running only after the first AU has actually been enqueued. */
+    }
+    CMTime padding=CMTimeMake(1,4);
+    CMTime show=CMTimeAdd(CMTimeSubtract(pts,_origin),padding);
+    CMTime decode=CMTIME_IS_NUMERIC(dts) ? CMTimeAdd(CMTimeSubtract(dts,_origin),padding) : kCMTimeInvalid;
+    AVSampleBufferVideoRenderer *renderer=_layer.sampleBufferRenderer;
+    CFTimeInterval backPressure=0;
+    while (![self isStopped]) {
+        if (renderer.status==AVQueuedSampleBufferRenderingStatusFailed) {[self failRenderer:renderer.error stage:@"P5 压缩显示层"];return NO;}
+        if (!renderer.readyForMoreMediaData) {
+            if (!backPressure) backPressure=CACurrentMediaTime();
+            if (CACurrentMediaTime()-backPressure>8) {[self fail:@"P5 压缩显示层 8 秒未接收新样本，已停止" code:-1];return NO;}
+        } else {
+            backPressure=0;
+            if (!_clockStarted || CMTimeGetSeconds(CMTimeSubtract(show,CMTimebaseGetTime(_clock)))<=1.5) break;
+        }
+        usleep(10000);
+    }
+    if ([self isStopped]) return NO;
+    size_t size=accessUnit->size;
+    CMBlockBufferRef block=NULL;CMSampleBufferRef sample=NULL;
+    OSStatus status=CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault,NULL,size,kCFAllocatorDefault,NULL,0,size,0,&block);
+    NSString *stage=@"CMBlockBufferCreateWithMemoryBlock";
+    if (!status) {stage=@"CMBlockBufferReplaceDataBytes";status=CMBlockBufferReplaceDataBytes(accessUnit->data,block,0,size);}
+    CMSampleTimingInfo timing={duration,show,decode};
+    if (!status) {stage=@"CMSampleBufferCreateReady（P5 压缩样本）";status=CMSampleBufferCreateReady(kCFAllocatorDefault,block,_compressed,1,1,&timing,1,&size,&sample);}
+    if (block) CFRelease(block);
+    if (status) {[self failStatus:status stage:stage];return NO;}
+    CFArrayRef array=CMSampleBufferGetSampleAttachmentsArray(sample,true);
+    if (array && CFArrayGetCount(array)) {
+        CFMutableDictionaryRef flags=(CFMutableDictionaryRef)CFArrayGetValueAtIndex(array,0);
+        CFDictionarySetValue(flags,kCMSampleAttachmentKey_NotSync,sync ? kCFBooleanFalse : kCFBooleanTrue);
+    }
+    [renderer enqueueSampleBuffer:sample];CFRelease(sample);_compressedSubmitted++;
+    if (!_clockStarted) {CMTimebaseSetRate(_clock,1);_clockStarted=YES;}
+    CMTime end=CMTimeAdd(show,duration);
+    if (_compressedSubmitted==1 || CMTimeCompare(end,_presentationEnd)>0) _presentationEnd=end;
+    if (renderer.status==AVQueuedSampleBufferRenderingStatusFailed) {[self failRenderer:renderer.error stage:@"P5 压缩样本 enqueue 后"];return NO;}
+    [self report:@"P5 压缩路径：按 DTS 顺序提交，保留 RPU 与 PTS；等待系统呈现。" force:_compressedSubmitted==1];
+    return YES;
 }
 - (void)receivePixel:(CVPixelBufferRef)pixel pts:(CMTime)pts duration:(CMTime)duration {
     if ([self isStopped]) return;
@@ -428,6 +632,11 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
     [self serviceControls];
     if ([self isStopped] || _failed) return NO;
     if (frame.epoch!=_epoch) return YES;
+    if (_p5 && !_hardwareQueried) {
+        // A short sequence may only return its first reordered frame while draining at EOF.
+        _hardwareActual=DVHardwareReadback(_decoder,&_hardwareStatus);_hardwareQueried=YES;
+        if (_hardwareActual==1) _hardware=[_hardware stringByReplacingOccurrencesOfString:@"等待实际硬解读回" withString:@"已确认硬解"];
+    }
     if (_p5 && (_hardwareActual!=1 || DVPixelDepth(frame.pixel)<10)) {
         [self fail:@"P5 当前帧未满足实际硬解与至少 10bit 的送显条件" code:-1];return NO;
     }
@@ -488,8 +697,134 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
     if (renderer.status==AVQueuedSampleBufferRenderingStatusFailed) {[self fail:@"同帧探针被系统显示层拒绝" code:(int)renderer.error.code];return;}
     [self report:[NSString stringWithFormat:@"同帧探针已暂停：显示传播%@档（此档独立会话 Set/Get 已确认）；可切换或继续播放。",enabled ? @"开" : @"关"] force:YES];
 }
+- (void)wrongProbeMessage:(NSString *)message {
+    _wrongLog=message;
+    [self report:message force:YES];
+}
+- (void)wrongProbeError:(NSError *)error {
+    [self wrongProbeMessage:[NSString stringWithFormat:@"对照未完成。%@ code=%ld，%@",
+                             error.domain,(long)error.code,error.localizedDescription]];
+}
+// The renderer may still own the exact IOSurface that is about to be edited.
+- (BOOL)removeDisplayedWrongFrame {
+    dispatch_group_t removal=dispatch_group_create();
+    dispatch_group_enter(removal);
+    [_layer.sampleBufferRenderer flushWithRemovalOfDisplayedImage:YES completionHandler:^{dispatch_group_leave(removal);}];
+    if (dispatch_group_wait(removal,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC))==0) return YES;
+    DVWrongRPUResult *retained=_wrongResult;
+    _wrongResult=nil;
+    // If AVFoundation releases the image late, restore then, on a different queue.
+    dispatch_group_notify(removal,dispatch_get_global_queue(QOS_CLASS_DEFAULT,0),^{[retained restoreOriginal:NULL];});
+    [self fail:@"换错探针等待显示层移除图像超过 3 秒，停止播放。只有系统回调后才可恢复附件。" code:-1];
+    return NO;
+}
+- (BOOL)restoreWrongSurface {
+    if (!_wrongResult) return YES;
+    if (![self removeDisplayedWrongFrame]) return NO;
+    NSError *error=nil;
+    BOOL restored=[_wrongResult restoreOriginal:&error];
+    _wrongResult=nil;
+    if (!restored) { [self wrongProbeError:error];[self fail:@"无法完整复原亮帧，已停止播放" code:-1]; }
+    return restored;
+}
+- (void)showWrongVariant:(DVWrongRPUVariant)variant {
+    if (![self removeDisplayedWrongFrame]) return;
+    NSError *error=nil;
+    CVPixelBufferRef pixel=[_wrongResult selectVariant:variant error:&error];
+    if (!pixel) {
+        // selectVariant already tried restoring after this successful flush.
+        _wrongResult=nil;[self wrongProbeError:error];
+        [self fail:@"亮帧或附件校验失败，已停止此对照与播放" code:-1];return;
+    }
+    CMVideoFormatDescriptionRef format=NULL;
+    CMSampleBufferRef sample=NULL;
+    OSStatus status=CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault,pixel,&format);
+    CMSampleTimingInfo timing={CMTIME_IS_NUMERIC(_lastFrame.duration) ? _lastFrame.duration : _fallbackDuration,
+                               CMTimebaseGetTime(_clock),kCMTimeInvalid};
+    if (!status) status=CMSampleBufferCreateReadyWithImageBuffer(kCFAllocatorDefault,pixel,format,&timing,&sample);
+    if (!status) {
+        CFArrayRef attachments=CMSampleBufferGetSampleAttachmentsArray(sample,true);
+        if (!attachments || !CFArrayGetCount(attachments)) {
+            CFRelease(sample);CFRelease(format);[self fail:@"换错探针拿不到样本附件，无法立即呈现" code:-1];return;
+        }
+        CFDictionarySetValue((CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments,0),kCMSampleAttachmentKey_DisplayImmediately,kCFBooleanTrue);
+        [_layer.sampleBufferRenderer enqueueSampleBuffer:sample];
+    }
+    if (sample) CFRelease(sample);
+    if (format) CFRelease(format);
+    if (status) {[self failStatus:status stage:@"换错探针创建送显样本"];return;}
+    AVSampleBufferVideoRenderer *renderer=_layer.sampleBufferRenderer;
+    if (renderer.status==AVQueuedSampleBufferRenderingStatusFailed) {[self failRenderer:renderer.error stage:@"换错探针送显"];return;}
+    _lastRawStatus=[NSString stringWithFormat:@"换错探针 CM OSStatus=%@，renderer.status=%ld",DVStatus(status),(long)renderer.status];
+    _wrongLog=_wrongResult.report;
+    [self report:@"已提交同一亮帧。可切回原 RPU 复核，或继续播放。" force:YES];
+}
+- (void)handleWrongAction:(DVWrongRPUAction)action {
+    if (_wrongResult) {
+        switch (action) {
+            case DVWrongRPUActionOriginal: [self showWrongVariant:DVWrongRPUVariantOriginal];return;
+            case DVWrongRPUActionWrongDark: [self showWrongVariant:DVWrongRPUVariantWrongDark];return;
+            case DVWrongRPUActionRemove: [self showWrongVariant:DVWrongRPUVariantNoRPU];return;
+            default: [self report:@"亮帧已冻结，采新帧前请点继续播放。" force:YES];return;
+        }
+    }
+    if (_paused) {[self wrongProbeMessage:@"同帧 A/B 正在显示，请先继续播放。"];return;}
+    if (!_p7) {[self wrongProbeMessage:@"仅在 P7 实时转 P8.1 的播放上采集。"];return;}
+    if (action!=DVWrongRPUActionMarkDark && action!=DVWrongRPUActionFreezeBright) {
+        [self wrongProbeMessage:@"请先记暗场，再定格亮场。"];return;
+    }
+    BOOL verified=dv_conversion_verified(_conversion.converted,_conversion.verified,_rpus,_outputProfile,
+                        _outputCompatibility,_outputEL,_conversion.failures+(_rewriteFailed ? 1 : 0));
+    if (!verified || !_lastFrame || _lastFrame.epoch!=_epoch || !_lastFrame.hasRPU || _propagation.actual!=1 ||
+        !_clockStarted || !CMTIME_IS_NUMERIC(_lastFrame.pts)) {
+        [self wrongProbeMessage:@"采帧条件未满足。需要转换自检通过、传播读回 true、当前设置下已有带系统 RPU 的正常送显帧。"];return;
+    }
+    // Last submitted may be queued ahead of the tap. Wait until its presentation is due.
+    CMTime due=CMTimeAdd(CMTimeSubtract(_lastFrame.pts,_origin),CMTimeMake(1,4));
+    CFTimeInterval deadline=CACurrentMediaTime()+2;
+    while (CMTimeCompare(CMTimebaseGetTime(_clock),due)<0 && ![self isStopped]) {
+        if (_layer.sampleBufferRenderer.status==AVQueuedSampleBufferRenderingStatusFailed) {
+            [self failRenderer:_layer.sampleBufferRenderer.error stage:@"换错探针等待目标亮度帧"];return;
+        }
+        if (CACurrentMediaTime()>=deadline) {[self wrongProbeMessage:@"目标帧在 2 秒内未到呈现时间，未采样。"];return;}
+        usleep(5000);
+    }
+    if ([self isStopped]) return;
+    NSError *error=nil;
+    if (action==DVWrongRPUActionMarkDark) {
+        if (![_wrongProbe rememberDarkPixel:_lastFrame.pixel pts:_lastFrame.pts error:&error]) {[self wrongProbeError:error];return;}
+        [self wrongProbeMessage:[NSString stringWithFormat:@"已记下暗场系统 RPU，源 PTS %.6f s。到明显更亮的场景点“定格亮场”。",CMTimeGetSeconds(_lastFrame.pts)]];
+        return;
+    }
+    CMTimebaseSetRate(_clock,0);
+    _wrongResult=[_wrongProbe freezeBrightPixel:_lastFrame.pixel pts:_lastFrame.pts error:&error];
+    if (!_wrongResult) {CMTimebaseSetRate(_clock,1);[self wrongProbeError:error];return;}
+    [self showWrongVariant:DVWrongRPUVariantOriginal];
+}
 - (void)applyPendingControls {
+    NSNumber *wrongAction=nil;
+    @synchronized (_wrongActions) {
+        if (_wrongActions.count) {wrongAction=_wrongActions.firstObject;[_wrongActions removeObjectAtIndex:0];}
+    }
+    if (_layerDecodesP5) {
+        BOOL changed=atomic_exchange(&_metadataDirty,false);
+        BOOL probe=atomic_exchange(&_probeRequested,false);
+        BOOL resume=atomic_exchange(&_resumeRequested,false);
+        if (changed || probe || resume || wrongAction) [self report:@"P5 压缩显示层使用内部解码；此入口没有可设置的主 VT 属性或供探针使用的解码帧。" force:YES];
+        return;
+    }
     if (!_decoder || [self isStopped] || _failed) return;
+    if (wrongAction) [self handleWrongAction:(DVWrongRPUAction)wrongAction.integerValue];
+    if (_failed) return;
+    if (_wrongResult) {
+        if (atomic_exchange(&_probeRequested,false)) [self report:@"换错对照进行中，继续播放后才能用同帧 A/B。" force:YES];
+        if (atomic_exchange(&_resumeRequested,false) && [self restoreWrongSurface]) {
+            _clockStarted=NO;
+            _wrongLog=[_wrongLog stringByAppendingString:@"\n已恢复原亮场 RPU 并完成读回，继续播放。"];
+            [self report:@"换错对照结束，原亮帧已复原。" force:YES];
+        }
+        return; // Apply any pending propagation change after restoring and resuming.
+    }
     if (atomic_exchange(&_metadataDirty,false)) {
         /* Complete callbacks under the old setting before changing the epoch. */
         OSStatus finish=VTDecompressionSessionFinishDelayedFrames(_decoder);
@@ -527,10 +862,10 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
 }
 - (void)serviceControls {
     [self applyPendingControls];
-    while (_paused && ![self isStopped] && !_failed) {
+    while ((_paused || _wrongResult) && ![self isStopped] && !_failed) {
         [self applyPendingControls];
         if (_layer.sampleBufferRenderer.status==AVQueuedSampleBufferRenderingStatusFailed) {
-            [self fail:@"同帧暂停时系统显示层拒绝画面" code:(int)_layer.sampleBufferRenderer.error.code];break;
+            [self failRenderer:_layer.sampleBufferRenderer.error stage:@"同帧暂停时系统显示层拒绝画面"];break;
         }
         usleep(20000);
     }
@@ -543,7 +878,7 @@ static int convert_rpu(const uint8_t *bytes,size_t size,uint8_t **out,size_t *ou
         if (_failed) return NO;
         if (!_clockStarted) return YES; /* Controls at EOF must not wait on a frozen clock. */
         if (renderer.status==AVQueuedSampleBufferRenderingStatusFailed) {
-            [self fail:@"系统显示层在收尾时拒绝画面" code:(int)renderer.error.code];return NO;
+            [self failRenderer:renderer.error stage:@"系统显示层在收尾时拒绝画面"];return NO;
         }
         if (CMTimeCompare(CMTimebaseGetTime(_clock),end)>=0) return YES;
         usleep(10000);
