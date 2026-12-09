@@ -17,6 +17,8 @@
 | 2 | 当前轮询没有前后台约束，切到光鸭后仍发起新请求 | 设置非前台后没有网络请求，返回后同码继续 | 同次测试：后台请求数 1，期望 0 | 复现 |
 | 3 | 当前提示不能辨别失败于发码、取凭据或目录 | 网络错误包含可信的固定阶段及错误码，且无敏感响应/URL | 同次测试：TLS 报错没有“取回登录凭据”阶段；断线也缺阶段 | 复现 |
 | 4 | 真机的 TCP 断开由前后台切换触发 | 同样错误发生于始终前台，或真机日志证明其他链路原因 | 只有操作时序和截图，不能证明 TCP 根因 | 未验证，不能写成已定位 |
+| 5 | 正常 pending 后未复位的网络退避会累计拉长 | 多轮“单次断线 → pending”后的恢复间隔均只为基础间隔两倍 | 48204661333：期望 [0.01,0.01,0.01]，实际 [0.01,0.02,0.04] | 复现 |
+| 6 | 无版本的前后台写入允许旧事件覆盖新事件 | 先接纳前台事件3、后收到后台事件2仍能轮询 | 同次测试：请求0，期望1 | 复现 |
 
 Apple 对 -1005 的说明：[QA1941](https://developer.apple.com/library/archive/qa/qa1941/_index.html)。它是进行中的请求连接中断；POST 不能统一无条件重放。本次只评估 OAuth 设备授权本来就需要重复进行的轮询，刷新 token 不增加网络重放。
 
@@ -33,6 +35,10 @@ Apple 对 -1005 的说明：[QA1941](https://developer.apple.com/library/archive
 仅设备授权轮询对指定暂时性网络错误做最多三次连续请求，指数退避；遵守原 interval/slow_down，不给 refresh-token 请求增加重放。后台暂停新轮询，保留原设备码与有效期，返回前台继续；已发出的请求不因切后台主动取消，以减少已签发 grant 的丢失。若服务器返回 invalid_grant/过期则明确重扫，不凭空恢复未知凭据。
 
 阶段错误保留数值码，不暴露 URL/userInfo/回执；界面保留最近六条时间/前后台/阶段状态。参考 [RFC8628 §3.5](https://www.rfc-editor.org/rfc/rfc8628.html#section-3.5)、[Apple 生命周期](https://developer.apple.com/documentation/uikit/managing-your-app-s-life-cycle)。对真机 TCP 根因仍保留未验证结论。
+
+## 审查与二次边界验证
+
+[48204367278](https://github.com/fengh7097-ux/DVProbe/actions/runs/48204367278) 已观察到 15 项测试、0 失败。独立审查提出假设5/6后，先在 [48204661333](https://github.com/fengh7097-ux/DVProbe/actions/runs/48204661333) 新增两个测试取得真实 RED（17项、2处断言失败），再修正：正常 HTTP 回执后恢复基础 interval；slow_down 仍累加基础 interval；MainActor 在产生 scenePhase 事件时同步编号，Core 拒绝过时事件，UI 收尾也校验同一编号。未修改底层网络协议或播放代码。
 
 ## 待收尾
 

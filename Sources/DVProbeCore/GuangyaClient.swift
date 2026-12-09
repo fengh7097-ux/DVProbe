@@ -16,6 +16,7 @@ public actor GuangyaClient {
     private var session: TokenGrant?
     private var loaded = false
     private var loginForeground = true
+    private var foregroundRevision = 0
     private var revision = 0
     private struct RefreshFlight {
         let id: UUID
@@ -27,7 +28,11 @@ public actor GuangyaClient {
         self.deviceID=deviceID; self.storage=storage; self.transport=transport
     }
     public func hasSession() throws -> Bool { try load(); return session != nil }
-    public func setLoginForeground(_ active:Bool,revision:Int?=nil) {loginForeground=active}
+    public func setLoginForeground(_ active:Bool,revision:Int?=nil) {
+        let event=revision ?? (foregroundRevision+1)
+        guard event>foregroundRevision else{return}
+        foregroundRevision=event;loginForeground=active
+    }
 
     public func beginLogin() async throws -> DeviceAuthorization {
         let body: [String:Any] = ["client_id":Self.clientID,"scope":"user",
@@ -64,6 +69,7 @@ public actor GuangyaClient {
                 continue
             }
             failures=0
+            delay=interval
             let json=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any]
             if let error=json?["error"] as? String {
                 switch error {

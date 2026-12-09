@@ -25,6 +25,7 @@ import DVProbeCore
     private var loginGeneration=0
     private var loginTrace:[String]=[]
     private var isForeground=true
+    private var sceneRevision=0
     private var needsDirectoryRefresh=false
     private let client:GuangyaClient
     init() {
@@ -74,12 +75,16 @@ import DVProbeCore
         if loginTask != nil {loginGeneration+=1}
         loginTask?.cancel();loginTask=nil;authorization=nil
     }
-    func sceneChanged(active:Bool) async {
+    func sceneChanged(active:Bool) {
         isForeground=active
-        await client.setLoginForeground(active)
-        guard isForeground==active else{return}
-        if authorization != nil && loginVisible {recordLogin(active ? "App 返回前台，继续本次授权" : "App 暂离前台，保留本次授权")}
-        if active && needsDirectoryRefresh {needsDirectoryRefresh=false;await load(reset:true)}
+        sceneRevision+=1
+        let revision=sceneRevision
+        Task {
+            await client.setLoginForeground(active,revision:revision)
+            guard sceneRevision==revision else{return}
+            if authorization != nil && loginVisible {recordLogin(active ? "App 返回前台，继续本次授权" : "App 暂离前台，保留本次授权")}
+            if active && needsDirectoryRefresh {needsDirectoryRefresh=false;await load(reset:true)}
+        }
     }
     private func recordLogin(_ message:String) {
         let formatter=DateFormatter();formatter.dateFormat="HH:mm:ss"
@@ -142,7 +147,7 @@ struct BrowserView:View {
             }.navigationTitle("DVProbe")
         }
         .task {await model.restore()}
-        .onChange(of:scenePhase,initial:true) {_,phase in Task{await model.sceneChanged(active:phase == .active)}}
+        .onChange(of:scenePhase,initial:true) {_,phase in model.sceneChanged(active:phase == .active)}
         .sheet(isPresented:$model.loginVisible,onDismiss:{model.cancelLogin()}) {
             LoginView(model:model)
         }
