@@ -2,6 +2,7 @@
 import AVFoundation
 import DVProbeCore
 import Foundation
+import UIKit
 
 @MainActor enum PhoneLogSimulatorChecks {
     static func runIfRequested() async {
@@ -26,6 +27,15 @@ import Foundation
         }
 
         let text = run.snapshot()?.text ?? ""
+        let field = UITextView(frame: CGRect(x: 0, y: 0, width: 320, height: 128))
+        field.isEditable = false
+        field.isSelectable = true
+        PhoneLogText.update(text: text, in: field)
+        let followsTail = field.selectedRange.location == (text as NSString).length
+        field.selectedRange = NSRange(location: 0, length: 8)
+        PhoneLogText.update(text: text + "新增诊断行\n", in: field)
+        let preservesSelection = field.selectedRange == NSRange(location: 0, length: 8)
+        PhoneLog.copyAll(run)
         let checked: [String: Bool] = [
             "app_metadata": text.contains("App 启动") && text.contains("构建检查"),
             "sample_separation": text.contains("失败样本.mkv") && text.contains("已关闭样本.mkv"),
@@ -35,7 +45,10 @@ import Foundation
             } != nil,
             "edr_baseline": text.contains("EDR headroom：播放前"),
             "no_request_data": !text.contains("dvprobe-ci-private") && !text.contains("X-DVProbe-CI:"),
-            "timestamped_lines": text.split(separator: "\n").allSatisfy { $0.hasPrefix("[") }
+            "timestamped_lines": text.split(separator: "\n").allSatisfy { $0.hasPrefix("[") },
+            "follow_tail": followsTail,
+            "selection_while_appending": preservesSelection,
+            "clipboard_exact_full_text": UIPasteboard.general.string == text
         ]
         run.clear()
         let cleared = run.snapshot()?.text.isEmpty == true

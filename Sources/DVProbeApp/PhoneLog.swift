@@ -43,13 +43,16 @@ enum PhoneLog {
                 return "\(message)；原始 OSStatus=无；URLError=\(code)（\(attempts) 次）"
             case .invalid(let reason):
                 // These messages are authored by DVProbeCore and contain only fixed text or numeric codes.
-                return "\(message)；\(reason)"
+                return "\(message)；\(reason)；原始 OSStatus=无；无独立应用码"
             }
         }
         if error is CancellationError { return "获取原文件播放地址已取消" }
         let error = error as NSError
         let status = error.domain == NSOSStatusErrorDomain ? String(error.code) : "无"
         return "\(message)；原始 OSStatus=\(status)；NSError \(error.domain) code=\(error.code)"
+    }
+    @MainActor static func copyAll(_ run: RunLog) {
+        UIPasteboard.general.string = run.snapshot()?.text ?? ""
     }
 }
 
@@ -71,7 +74,7 @@ struct PhoneLogView: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                     ToolbarItemGroup(placement: .primaryAction) {
-                        Button("复制全部") { UIPasteboard.general.string = run.snapshot()?.text }
+                        Button("复制全部") { PhoneLog.copyAll(run) }
                         Button("清空", role: .destructive) {
                             run.clear()
                             snapshot = run.snapshot()
@@ -106,14 +109,17 @@ struct PhoneLogText: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
+        Self.update(text: text, in: view)
+    }
+
+    @MainActor static func update(text: String, in view: UITextView) {
         let oldText = view.text ?? ""
         guard text != oldText else { return }
         let old = oldText as NSString
         let new = text as NSString
         let selection = view.selectedRange.location == NSNotFound ? NSRange(location: 0, length: 0) : view.selectedRange
         let offset = view.contentOffset
-        let visibleBottom = offset.y + view.bounds.height - view.adjustedContentInset.bottom
-        let follow = selection.length == 0 && visibleBottom >= view.contentSize.height - 32
+        let follow = selection.length == 0 && !view.isDragging && !view.isDecelerating
         var nextSelection = selection
 
         if text.hasPrefix(oldText) {
