@@ -13,6 +13,9 @@ if device['state']!='Booted': run('boot',device['udid'])
 run('bootstatus',device['udid'],'-b')
 app=root/'Build/Simulator/Build/Products/Debug-iphonesimulator/DVProbe.app'
 run('install',device['udid'],str(app))
+container=Path(run('get_app_container',device['udid'],'org.fengh7097.DVProbe','data'))
+report=container/'Documents/dvprobe-runtime-check.json'
+report.unlink(missing_ok=True)
 launch=run('launch',device['udid'],'org.fengh7097.DVProbe','--keychain-smoke-check')
 match=re.search(r': (\d+)$',launch)
 assert match,'Launch did not return a process ID'
@@ -22,8 +25,6 @@ processes=run('spawn',device['udid'],'launchctl','list')
 alive=any(len(parts)==3 and parts[0]==str(pid) and 'org.fengh7097.DVProbe' in parts[2]
           for line in processes.splitlines() if (parts:=line.split(None,2)))
 assert alive,'Launched app process exited before smoke check'
-container=Path(run('get_app_container',device['udid'],'org.fengh7097.DVProbe','data'))
-report=container/'Documents/dvprobe-runtime-check.json'
 for _ in range(20):
     if report.exists():break
     time.sleep(1)

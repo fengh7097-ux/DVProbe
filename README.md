@@ -9,3 +9,5 @@ iPhone 杜比视界最小验证宿主。只接光鸭、只浏览目录和选文�
 登录采用光鸭官方设备授权，WKWebView 打开官方授权页，显示同一设备授权地址的二维码，App 轮询取得 token。会话存手机 Keychain，含 refresh token 的轮换；不读取 QDAV 的现有账号。
 
 编译和交付方式见 `docs/BUILD.md`。画面和诊断信息不等于“已证明杜比点亮”；最终效果由用户在 iPhone 真机判断。
+
+[已通过的云端构建](https://github.com/fengh7097-ux/DVProbe/actions/runs/48200264280)：设备/模拟器编译、启动与 Keychain 存取检查通过；原始失败与修复过程见 [验证记录](docs/验证记录.md)。IPA 对应 App 源码提交 `ac2c5ff`，真机扫码和播放待用户验收。
