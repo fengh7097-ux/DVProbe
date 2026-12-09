@@ -33,9 +33,9 @@
 
 **Interfaces:** `dv_decoder_candidate(profile,index)` 返回有界候选；`dv_propagation_matches` 区分 Set/Get 返回码和实际 bool；`dv_conversion_verified` 不接受空计数。
 
-- [ ] 先写测试，旧策略基线应拒绝新 P5 断言（RED）。
-- [ ] 实现 P5 两个候选和严格证据状态，其余 Profile 仅原候选（GREEN）。
-- [ ] 原 BitstreamTests 不改，两个 C 测试一起通过。
+- [x] 先写测试，旧策略基线应拒绝新 P5 断言（RED）。
+- [x] 实现 P5 两个候选和严格证据状态，其余 Profile 仅原候选（GREEN）。
+- [x] 原 BitstreamTests 不改，两个 C 测试一起通过。
 
 ## Task 2：原生管线、开关和同帧探针
 
@@ -43,22 +43,24 @@
 
 **Interfaces:** `setMetadataPropagationEnabled` 串行请求；`requestSameFrameProbe`；`resumePlayback`。支持类提供真实属性 Set/Get 快照、原始像素/附件摘要以及有界压缩 GOP 缓存。
 
-- [ ] P5 dvh1+dvcC 保留，省略 iOS 的显式 Require spec，先 x420，失败才尝试默认输出格式；记录每次返回码。
-- [ ] P7 mode 2 写回 RPU 后重新解析并读取 Profile / residual 标记，不改写转换结果。
-- [ ] 默认和切换均读回传播属性；补原始 OSStatus、播放前及实时 EDR。
-- [ ] 同帧探针对同一输入 GOP 的同一 PTS，分别用 true/false 属性解码；分别保留原像素附件送显，不手动剥附件；按钮切换静止画面，继续播放恢复原管线。
-- [ ] 硬件/缓存不足/两档未读回等情况明确报证据不足。模拟器只检查功能可调用和失败路径，不冒充真机杜比验收。
+- [x] P5 dvh1+dvcC 保留，省略 iOS 的显式 Require spec，先 x420，失败才尝试默认输出格式；记录每次返回码。
+- [x] P7 mode 2 写回 RPU 后重新解析并读取 Profile / residual 标记，不改写转换结果。
+- [x] 默认和切换均读回传播属性；补原始 OSStatus、播放前及实时 EDR。
+- [x] 同帧探针对同一输入 GOP 的同一 PTS，分别用 true/false 属性解码；分别保留原像素附件送显，不手动剥附件；按钮切换静止画面，继续播放恢复原管线。
+- [x] 硬件/缓存不足/两档未读回等情况明确报证据不足。模拟器只检查功能可调用和失败路径，不冒充真机杜比验收。
 
 ## Task 3：构建和交付
 
 **Files:** CI 增加策略测试；版本 0.1.2(3)；交付记录。
 
-- [ ] 核对登录文件/受保护前缀哈希和默认路径的差异。
-- [ ] 推送授权仓库，Actions 跑 C、Swift、设备和模拟器构建及烟雾检查。
-- [ ] 一次独立只读审查并修复实际缺陷，不扩大产品范围。
-- [ ] 下载并核对 IPA 的版本、架构、无签名状态；放桌面；新包通过后删除已确认的桌面旧 IPA。
+- [x] 核对登录文件/受保护前缀哈希和默认路径的差异。
+- [x] 推送授权仓库，Actions 跑 C、Swift、设备和模拟器构建及烟雾检查。
+- [x] 一次独立只读审查并修复实际缺陷，不扩大产品范围。
+- [x] 下载并核对 IPA 的版本、架构、无签名状态；放桌面；新包通过后删除已确认的桌面旧 IPA。
 
 ## 进度
 
 - 已核对用户真机 -4、已有 dvcC 分支、VLC iOS 不设置 Require spec、Apple 传播属性文档。
 - 基线 HEAD：98ea689；用户默认播放路径真机已验证，P5 候选修正仍待真机。
+
+- 最终状态：代码、自动检查和未签名 IPA 交付完成；真机验收由用户执行。最终云端构建 48216977419 全通过。交付证据及软件判定边界见 `docs/round2-dolby-probe.md`。
