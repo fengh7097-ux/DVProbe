@@ -10,4 +10,5 @@ Artifacts/
 *.xcresult/
 *.log
 .local/
+.local-*
 __pycache__/

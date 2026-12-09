@@ -25,7 +25,7 @@ static size_t start_code(const uint8_t *p,size_t n,size_t from,size_t *prefix) {
 }
 
 static int append_nal(DVPacket *o,const uint8_t *p,size_t n) {
-    if (!p || n<2 || n>UINT32_MAX || n>DV_MAX_ACCESS_UNIT || o->size>DV_MAX_ACCESS_UNIT-n-4) return 0;
+    if (!p || n<2 || n>UINT32_MAX || n>DV_MAX_ACCESS_UNIT-4 || o->size>DV_MAX_ACCESS_UNIT-n-4) return 0;
     size_t end=o->size+4+n;
     uint8_t *data=realloc(o->data,end);
     if (!data) return 0;

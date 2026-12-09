@@ -19,3 +19,29 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test token rotation and cloud response parsing
         run: swift test
+  dependencies:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: deps
+        with:
+          path: Vendor
+          key: ios17-arm64-ffmpeg-ebbe65a-libdovi-41dae64-v1
+      - name: Build pinned FFmpeg and libdovi for device and simulator
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: bash Scripts/build-deps.sh 2>&1 | tee dependency-build.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-dependencies
+          path: Vendor
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: dependency-failure-log
+          path: |
+            dependency-build.log
+            Build/deps/ffmpeg-*/ffbuild/config.log
