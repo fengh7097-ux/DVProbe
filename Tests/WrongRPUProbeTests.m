@@ -1,5 +1,5 @@
 #import "DVWrongRPUProbe.h"
-#import <IOSurface/IOSurface.h>
+#import <IOSurface/IOSurfaceRef.h>
 #include <stdio.h>
 #include <stdlib.h>
 
